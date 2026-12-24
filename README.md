@@ -11,6 +11,9 @@ setup.
 
 ## Layout
 
+- **`area52/`** — source of the AREA52 dashboard, the current landing page. It
+  replaced Dashy; the Dashy files below are kept for history. It has no login of
+  its own, so run it only behind a proxy that restricts access
 - **`Caddyfile`** — reverse proxy routing for every `*.area52.lan` subdomain
 - **`docker-compose.yml`** — the stack itself (Caddy, Dashy, Uptime Kuma,
   MySpeed, Glances)

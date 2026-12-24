@@ -1,0 +1,15 @@
+[Unit]
+Description=AREA52 AI broker (agents panel; unix socket behind Caddy basic_auth)
+
+[Service]
+WorkingDirectory=%h/area52
+# uvicorn hard-codes the socket to 0666, so the 0700 directory is the access gate (caddy is root).
+ExecStartPre=/usr/bin/mkdir -p -m 700 %h/area52/run
+ExecStartPre=/usr/bin/chmod 700 %h/area52/run
+ExecStart=%h/area52/.venv/bin/uvicorn broker.app:app --uds %h/area52/run/ai.sock --no-server-header
+UMask=0077
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

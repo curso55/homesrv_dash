@@ -1,0 +1,11 @@
+.superpowers/
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+data/
+*.env
+host-exports/*
+!host-exports/.gitkeep
+run/
+.worktrees/

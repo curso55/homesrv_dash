@@ -1,0 +1,9 @@
+.venv
+.git
+tests
+docs
+scripts
+data
+**/__pycache__
+.superpowers
+.worktrees

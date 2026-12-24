@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AREA52</title>
+  <link id="favicon" rel="icon" href="icons/area52.svg">
+  <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="vendor/uPlot.min.css">
+  <script src="vendor/uPlot.iife.min.js"></script>
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand">AREA<span>52</span></div>
+    <nav aria-label="Tabs">
+      <a href="#dashboard" data-tab="dashboard">DASHBOARD <span class="badge" hidden></span></a>
+      <a href="#network" data-tab="network">NETWORK <span class="badge" hidden></span></a>
+      <a href="#homelab" data-tab="homelab">HOMELAB <span class="badge" hidden></span></a>
+      <a href="#media" data-tab="media">MEDIA <span class="badge" hidden></span></a>
+      <a href="#ai" data-tab="ai">AI <span class="badge" hidden></span></a>
+    </nav>
+    <div class="cmd">
+      <span id="kiosk-ind" class="kiosk-ind" hidden></span>
+      <span class="counts"><span id="c-up" class="tone-good">–</span> UP · <span id="c-deg" class="tone-warn">–</span> DEGRADED · <span id="c-down" class="tone-bad">–</span> DOWN</span>
+      <span id="pill" class="pill" role="status">…</span>
+      <div class="clocks"><time id="clock" class="clock"></time><small id="utc"></small></div>
+    </div>
+  </header>
+
+  <div id="banner" class="banner" role="alert" hidden></div>
+  <div id="attention" class="attn" role="region" aria-label="Needs attention" hidden></div>
+
+  <main id="zones" class="zones">
+    <aside id="vitals-rail" class="rail" aria-label="Vitals" hidden>
+      <h2 class="zone-label">VITALS · 24H</h2>
+      <div class="panel"><div id="vitals" class="vitals"></div></div>
+    </aside>
+
+    <div class="center">
+      <div id="sections"></div>
+      <section id="utilities" class="section">
+        <h2 class="section-label">UTILITIES</h2>
+        <div class="util-grid">
+        <a class="util" href="https://glances.area52.lan" target="_blank" rel="noopener noreferrer"><img src="icons/glances.png" alt=""><span>Glances</span></a>
+        <a class="util" href="https://status.area52.lan" target="_blank" rel="noopener noreferrer"><img src="icons/uptime-kuma.png" alt=""><span>Uptime Kuma</span></a>
+        <a class="util" href="https://dns.area52.lan/admin/" target="_blank" rel="noopener noreferrer"><img src="icons/pi-hole.png" alt=""><span>Pi-hole</span></a>
+        <a class="util" href="https://speed.area52.lan" target="_blank" rel="noopener noreferrer"><img src="icons/myspeed.png" alt=""><span>MySpeed</span></a>
+        <a class="util" href="https://media.area52.lan" target="_blank" rel="noopener noreferrer"><img src="icons/jellyfin.png" alt=""><span>Jellyfin</span></a>
+        <a class="util" href="https://requests.area52.lan" target="_blank" rel="noopener noreferrer"><img src="icons/jellyseerr.png" alt=""><span>Jellyseerr</span></a>
+        <a class="util" href="https://qbit.area52.lan" target="_blank" rel="noopener noreferrer"><img src="icons/qbittorrent.png" alt=""><span>qBittorrent</span></a>
+        <a class="util" href="https://books.area52.lan" target="_blank" rel="noopener noreferrer"><img src="icons/calibre-web.png" alt=""><span>Calibre-Web</span></a>
+        <a class="util" href="https://vault.area52.lan" target="_blank" rel="noopener noreferrer"><img src="icons/vaultwarden.png" alt=""><span>Vaultwarden</span></a>
+        <a class="util" href="https://pxe.area52.lan" target="_blank" rel="noopener noreferrer"><span class="card-icon letter">I</span><span>iVentoy</span></a>
+        <a class="util" href="https://claude.ai" target="_blank" rel="noopener noreferrer"><img src="icons/claude.png" alt=""><span>Claude</span></a>
+        <a class="util" href="https://gemini.google.com" target="_blank" rel="noopener noreferrer"><img src="icons/gemini.png" alt=""><span>Gemini</span></a>
+        </div>
+      </section>
+    </div>
+
+    <aside id="events-rail" class="rail" aria-label="Event log" hidden>
+      <div class="evhead">
+        <h2 class="zone-label">EVENT LOG</h2>
+        <div class="chips" role="group" aria-label="Filter events">
+          <button class="chip" type="button" data-f="all" aria-pressed="true">All</button>
+          <button class="chip" type="button" data-f="change" aria-pressed="false">Changes</button>
+          <button class="chip" type="button" data-f="security" aria-pressed="false">Security</button>
+          <button class="chip" type="button" data-f="client" aria-pressed="false">Clients</button>
+        </div>
+      </div>
+      <div class="panel"><ul id="events" class="events"></ul></div>
+    </aside>
+  </main>
+</body>
+</html>

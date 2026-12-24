@@ -1,0 +1,6 @@
+[Unit]
+Description=AREA52 host exporter (Falco, DNSSEC, GPU, backups, jobs, tunnel isolation, image age)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/area52/hostexport/export.py

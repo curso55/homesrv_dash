@@ -1,0 +1,229 @@
+// Pure display logic. No DOM here, so node --test can cover it.
+export const TAB_NAMES = ["dashboard", "network", "homelab", "media", "ai"];
+
+export const KIOSK_TABS = ["dashboard", "network", "homelab", "media"]; // AI skipped: its login prompt would block the screen
+const KIOSK_PERIOD_MS = 30000;
+const KIOSK_PAUSE_MS = 120000;
+
+export function isKiosk(search) {
+  return new URLSearchParams(search).get("kiosk") === "1";
+}
+
+export function kioskNext(tab) {
+  return KIOSK_TABS[(KIOSK_TABS.indexOf(tab) + 1) % KIOSK_TABS.length];
+}
+
+export function kioskRemainingMs(lastSwitchMs, lastInputMs, nowMs) {
+  const nextSwitch = lastSwitchMs + KIOSK_PERIOD_MS;
+  const pauseEnd = lastInputMs > 0 ? lastInputMs + KIOSK_PAUSE_MS : 0;
+  const nextTime = Math.max(nextSwitch, pauseEnd);
+  return Math.max(0, nextTime - nowMs);
+}
+
+export function resolveTab(hash) {
+  const name = String(hash ?? "").replace(/^#/, "").toLowerCase();
+  return TAB_NAMES.includes(name) ? name : "dashboard";
+}
+
+export function ageSeconds(iso, nowMs) {
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return null;
+  return Math.max(0, Math.round((nowMs - t) / 1000)); // future timestamps (clock skew) read as 0s
+}
+
+export function effectiveStatus(card, nowMs) {
+  const age = ageSeconds(card.updated, nowMs);
+  if (age === null) return "unknown";
+  const staleable = card.status === "up" || card.status === "degraded";
+  if (staleable && age > 3 * (card.interval || 60)) return "stale";
+  return card.status;
+}
+
+export function ageText(sec) {
+  if (sec < 60) return `${sec}s ago`;
+  if (sec < 3600) return `${Math.floor(sec / 60)}m ago`;
+  if (sec < 86400) return `${Math.floor(sec / 3600)}h ago`;
+  return `${Math.floor(sec / 86400)}d ago`;
+}
+
+const ISO_DATETIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
+
+export function formatValue(v) {
+  if (v === null || v === undefined) return "—";
+  if (typeof v === "number") return v.toLocaleString("en-US", { maximumFractionDigits: 1 });
+  const s = String(v);
+  if (ISO_DATETIME.test(s)) {
+    const t = Date.parse(s);
+    if (!Number.isNaN(t)) {
+      return new Date(t).toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+    }
+  }
+  return s;
+}
+
+export function cardKey(card) {
+  const { updated, ...rest } = card; // age/staleness are refreshed in place; only content changes rebuild a card
+  return JSON.stringify(rest);
+}
+
+export function seriesData(series) {
+  return [series.x, ...series.lines.map((l) => l.values)];
+}
+
+export function nextFailures(count, ok) {
+  return ok ? 0 : count + 1;
+}
+
+export function bannerVisible(count) {
+  return count >= 3;
+}
+
+export function bannerText(failures, forbidden) {
+  if (forbidden) return "This device is not authorized for AREA52 data";
+  return bannerVisible(failures) ? "Backend unreachable — showing last data" : null;
+}
+
+const MARKS = {
+  up: ["●", "UP"], degraded: ["▲", "DEGRADED"], stale: ["▲", "STALE"], down: ["■", "DOWN"], unknown: ["○", "UNKNOWN"],
+};
+
+export function statusMark(status) {
+  const [shape, label] = MARKS[status] || MARKS.unknown;
+  return { shape, label };
+}
+
+function counts(summary) {
+  const c = summary?.counts || {};
+  return { down: c.down || 0, degraded: (c.degraded || 0) + (c.stale || 0) };
+}
+
+export function pillState(summary) {
+  const { down, degraded } = counts(summary);
+  if (down) return { tone: "bad", text: `■ ${down} DOWN` };
+  if (degraded) return { tone: "warn", text: `▲ ${degraded} DEGRADED` };
+  return { tone: "good", text: "ALL SYSTEMS NOMINAL" };
+}
+
+export function attentionTotal(summary) {
+  const { down, degraded } = counts(summary);
+  return down + degraded;
+}
+
+export function titleText(n) {
+  return n > 0 ? `(${n}) AREA52` : "AREA52";
+}
+
+export function faviconFor(summary) {
+  const { down, degraded } = counts(summary);
+  if (down) return "icons/area52-bad.svg";
+  return degraded ? "icons/area52-warn.svg" : "icons/area52.svg";
+}
+
+export function dataAge(lastOkMs, nowMs) {
+  if (lastOkMs === null || lastOkMs === undefined) return { text: "no data", warn: true };
+  const s = Math.max(0, Math.round((nowMs - lastOkMs) / 1000));
+  return { text: `data ${s}s old`, warn: s > 30 };
+}
+
+export function durationText(sec) {
+  const d = Math.floor(sec / 86400), h = Math.floor((sec % 86400) / 3600), m = Math.floor((sec % 3600) / 60);
+  if (d) return `${d}d ${h}h`;
+  if (h) return `${h}h ${m}m`;
+  return `${m}m`;
+}
+
+export function sinceText(iso, nowMs) {
+  const t = Date.parse(iso ?? "");
+  if (Number.isNaN(t)) return "";
+  const hhmm = new Date(t).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  return `since ${hhmm} (${durationText(Math.max(0, Math.round((nowMs - t) / 1000)))})`;
+}
+
+const isNum = (v) => typeof v === "number" && Number.isFinite(v);
+
+export function sparkPath(values, w, h) {
+  const nums = values.filter(isNum);
+  if (nums.length < 2) return "";
+  const min = Math.min(...nums), span = Math.max(...nums) - min || 1;
+  const step = w / (values.length - 1);
+  let d = "", pen = false;
+  values.forEach((v, i) => {
+    if (!isNum(v)) { pen = false; return; }
+    d += `${pen ? "L" : "M"}${(i * step).toFixed(1)} ${(h - 1 - ((v - min) / span) * (h - 2)).toFixed(1)}`;
+    pen = true;
+  });
+  return d;
+}
+
+export function sparkLast(values) {
+  for (let i = values.length - 1; i >= 0; i--) if (isNum(values[i])) return values[i];
+  return null;
+}
+
+export function sparkDelta(values) {
+  const first = values.find(isNum);
+  const last = sparkLast(values);
+  return first === undefined || last === null ? null : last - first;
+}
+
+export function deltaText(d) {
+  if (d === null || d === undefined) return "";
+  const sign = d > 0 ? "+" : d < 0 ? "−" : "±";
+  return `${sign}${formatValue(Math.abs(d))} vs 24h`;
+}
+
+const dayKey = (x) => `${x.getFullYear()}-${x.getMonth()}-${x.getDate()}`;
+
+export function dayLabel(tsSec, nowMs) {
+  const d = new Date(tsSec * 1000), n = new Date(nowMs);
+  if (dayKey(d) === dayKey(n)) return "TODAY";
+  const y = new Date(n);
+  y.setDate(n.getDate() - 1);
+  if (dayKey(d) === dayKey(y)) return "YESTERDAY";
+  return d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" }).toUpperCase();
+}
+
+export function groupEvents(events, nowMs) {
+  const out = [];
+  for (const e of events) {
+    const day = dayLabel(e.ts, nowMs);
+    if (!out.length || out[out.length - 1].day !== day) out.push({ day, items: [] });
+    out[out.length - 1].items.push(e);
+  }
+  return out;
+}
+
+export function eventTone(to) {
+  return { up: "good", degraded: "warn", stale: "warn", down: "bad", new: "info" }[to] || "neutral";
+}
+
+export function keyToTab(key, mods = {}) {
+  if (mods.ctrlKey || mods.metaKey || mods.altKey || mods.editable || key.length !== 1) return null;
+  const i = "12345".indexOf(key);
+  return i >= 0 ? TAB_NAMES[i] : null;
+}
+
+export const VITALS = [
+  { group: "HOST" },
+  { label: "CPU", card: "homesrv", key: "cpu_pct", unit: "%" },
+  { label: "RAM", card: "homesrv", key: "ram_pct", unit: "%" },
+  { label: "GPU", card: "homesrv", key: "gpu_pct", unit: "%" },
+  { label: "CPU temp", card: "homesrv", key: "cpu_temp", unit: "°C" },
+  { label: "GPU temp", card: "homesrv", key: "gpu_temp", unit: "°C" },
+  { label: "Load", card: "homesrv", key: "load1", unit: "" },
+  { label: "Swap", card: "homesrv", key: "swap_pct", unit: "%" },
+  { label: "Disk", card: "backups", key: "disk_pct", unit: "%" },
+  { group: "NETWORK" },
+  { label: "WAN ↓", card: "udm", key: "wan_rx_bps", unit: "Mb/s", scale: 8 / 1e6 },
+  { label: "WAN ↑", card: "udm", key: "wan_tx_bps", unit: "Mb/s", scale: 8 / 1e6 },
+  { label: "DNS 24h", card: "pihole", key: "dns_queries", unit: "" },
+  { label: "Blocked", card: "pihole", key: "blocked_pct", unit: "%" },
+  { label: "Clients", card: "udm", key: "clients", unit: "" },
+];
+
+export function vitalValue(v, cardsById) {
+  const c = cardsById[v.card];
+  if (c?.status !== "up" && c?.status !== "degraded") return null;
+  const m = c.metrics?.[v.key];
+  return isNum(m) ? m * (v.scale || 1) : null;
+}

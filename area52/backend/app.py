@@ -1,0 +1,165 @@
+"""HTTP surface: /api/tab/{name}, /api/health, and the static frontend."""
+import asyncio
+import hmac
+import http.cookiejar
+import logging
+import os
+import time
+from contextlib import asynccontextmanager
+from datetime import datetime
+from pathlib import Path
+from typing import Literal
+
+import httpx
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import history, layout
+from .adapters import graphs
+from .cards import card
+from .poller import Poller
+
+FRONTEND = Path(__file__).resolve().parent.parent / "frontend"
+logging.getLogger("httpx").setLevel(logging.WARNING)  # INFO lines carry full URLs incl. apikey= params
+
+
+STRIP = ("client_macs",)  # server-only card fields (MACs never reach the browser)
+SPARK_TTL_S = 300
+ATTENTION_ORDER = {"down": 0, "stale": 1, "degraded": 2}
+
+
+def _ids(tab):
+    return list(dict.fromkeys(i for _, ids in layout.TABS[tab] for i in ids))
+
+
+def _get(cards_by_id, i):
+    return cards_by_id.get(i) or card(i, i, "unknown", reason="no data yet")
+
+
+def effective(c, now):
+    """Server-side staleness (v2 spec §11): up/degraded cards silent for > 3 intervals count as stale."""
+    try:
+        age = now - datetime.fromisoformat(c["updated"].replace("Z", "+00:00")).timestamp()
+    except (KeyError, ValueError, AttributeError):
+        age = 0
+    if c["status"] in ("up", "degraded") and age > 3 * (c.get("interval") or 60):
+        return "stale", f"no update for {int(age // 60)} min"
+    return c["status"], c.get("reason", "")
+
+
+def summarize(cards_by_id, since=None, now=None):
+    now = time.time() if now is None else now
+    since = since or {}
+    counts = dict.fromkeys(("up", "degraded", "stale", "down", "unknown"), 0)
+    attention = []
+    for i in _ids("dashboard"):
+        c = _get(cards_by_id, i)
+        status, reason = effective(c, now)
+        counts[status] += 1
+        if status in ("down", "stale", "degraded"):
+            attention.append({"id": i, "title": c["title"], "status": status, "reason": reason,
+                              "since": None if status == "stale" else since.get(i), "tab": "dashboard"})
+    attention.sort(key=lambda a: ATTENTION_ORDER[a["status"]])
+    per_tab = {t: sum(1 for i in _ids(t) if effective(_get(cards_by_id, i), now)[0] in ("down", "stale", "degraded"))
+               for t in layout.TABS}
+    return {"counts": counts, "per_tab": per_tab, "attention": attention}
+
+
+def build_tab(name, cards_by_id, since=None):
+    sections = []
+    for label, ids in layout.TABS[name]:
+        cards = [{k: v for k, v in _get(cards_by_id, i).items() if k not in STRIP} for i in ids]
+        sections.append({"label": label, "cards": cards})
+    return {"tab": name, "sections": sections, "summary": summarize(cards_by_id, since)}
+
+
+def create_app(source=dict, poller=None, history_path=None, gate=None):
+    @asynccontextmanager
+    async def lifespan(app):
+        if poller:
+            poller.start()
+        sampler = asyncio.create_task(history.sample_loop(poller, history_path)) if poller and history_path else None
+        yield
+        if sampler:
+            sampler.cancel()
+            await asyncio.gather(sampler, return_exceptions=True)
+        if poller:
+            await poller.stop()
+            await poller.client.aclose()
+            for a in getattr(poller, "adapters", []):
+                client = getattr(a, "_client", None)
+                if client is not None:
+                    await client.aclose()
+
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+
+    if gate is not None:
+        # Every container on the compose network can reach area52:8000 directly, around Caddy's allowlist.
+        # Only Caddy knows this secret (header_up in caddy/area52_gate.caddy).
+        # Empty secret = misconfigured: deny everything but the healthcheck rather than fail open.
+        @app.middleware("http")
+        async def caddy_only(request, call_next):
+            sent = request.headers.get("x-area52-gate", "").encode()
+            if request.url.path != "/api/health" and not (gate and hmac.compare_digest(sent, gate.encode())):
+                return JSONResponse({"detail": "forbidden"}, 403)
+            return await call_next(request)
+
+    @app.get("/api/health")
+    def health():
+        return {"ok": True}
+
+    @app.get("/api/tab/{name}")
+    def tab(name: str):
+        if name not in layout.TABS:
+            raise HTTPException(404, "unknown tab")
+        return build_tab(name, source(), getattr(poller, "since", None))
+
+    @app.get("/api/events")
+    async def events(limit: int = Query(100, ge=1, le=500),
+                     kind: Literal["change", "security", "client"] | None = None):
+        if history_path is None:
+            return {"events": []}
+        return {"events": await asyncio.to_thread(history.read_events, history_path, limit, kind)}
+
+    spark_cache = {"at": None, "data": None}
+
+    @app.get("/api/spark")
+    async def spark():
+        if history_path is None:
+            return {"x": [], "series": {}}
+        now = time.monotonic()
+        if spark_cache["at"] is None or now - spark_cache["at"] > SPARK_TTL_S:
+            spark_cache["data"] = await asyncio.to_thread(graphs.read_spark, history_path)
+            spark_cache["at"] = now
+        return spark_cache["data"]
+
+    @app.get("/api/graph/{cid}")
+    async def graph(cid: str, rng: Literal["24h", "7d", "30d"] = Query("24h", alias="range")):
+        if cid not in graphs.GRAPHS:
+            raise HTTPException(404, "unknown graph")
+        if history_path is None:
+            raise HTTPException(503, "no history")
+        return await asyncio.to_thread(graphs.read_graph, history_path, cid, rng)
+
+    app.mount("/", StaticFiles(directory=FRONTEND, html=True), name="frontend")
+    return app
+
+
+def make_shared_client(transport=None):
+    """Shared client for adapters with no per-service cookie jar of their own (spec: Pi-hole's X-FTL-SID
+    session cookie, or Calibre-Web/Suwayomi cookies, must never ride along to another host.docker.internal
+    service on the same client). allowed_domains=[] rejects every domain, so no cookie is ever stored/sent;
+    Pi-hole keeps working because it authenticates via the X-FTL-SID header, not a cookie."""
+    jar = http.cookiejar.CookieJar(policy=http.cookiejar.DefaultCookiePolicy(allowed_domains=[]))
+    return httpx.AsyncClient(timeout=5, cookies=jar, transport=transport)
+
+
+def build_live_app():
+    from .adapters import ADAPTERS
+    poller = Poller(ADAPTERS, make_shared_client(), os.environ)
+    return create_app(source=poller.snapshot, poller=poller, history_path=history.DB,
+                      gate=os.environ.get("AREA52_GATE", ""))
+
+
+app = build_live_app()

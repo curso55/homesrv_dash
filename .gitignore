@@ -42,3 +42,8 @@ __pycache__/
 # Secrets (UniFi login, Discord webhook) and runtime logs/IDS archive -- this repo is PUBLIC
 *.env
 logs/
+
+# Backup copies of env and config files hold secrets too
+*.env.*
+!*.env.example
+*.bak*

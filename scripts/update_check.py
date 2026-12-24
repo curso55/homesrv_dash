@@ -15,9 +15,9 @@ import urllib.request
 import urllib.error
 from datetime import datetime, timezone
 
-STATUS_DIR = "/home/curso/homesrv_webstack/config/homepage/update-status"
+STATUS_DIR = os.path.expanduser("~/homesrv_webstack/config/homepage/update-status")
 STATUS_FILE = os.path.join(STATUS_DIR, "status.json")
-ENV_FILE = "/home/curso/homesrv_webstack/config/homepage/.env"
+ENV_FILE = os.path.expanduser("~/homesrv_webstack/config/homepage/.env")
 PIHOLE_URL = "http://localhost:8080"
 
 
@@ -60,7 +60,7 @@ def check_unbound_stats():
     if out.returncode != 0:
         err = out.stderr.strip().splitlines()[-1] if out.stderr.strip() else "unknown error"
         if "Permission denied" in err:
-            status_text = "🔒 curso not in 'unbound' group"
+            status_text = "🔒 user not in 'unbound' group"
         else:
             status_text = f"⚠️ Check failed ({err.split(':')[-1].strip()[:40]})"
         return {"available": False, "status_text": status_text}

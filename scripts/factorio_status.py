@@ -14,11 +14,10 @@ import struct
 import tempfile
 from datetime import datetime, timezone
 
-RCON_HOST = "172.23.0.1"  # Wings' pterodactyl0 bridge gateway -- allocation IP 127.0.0.1
-# gets published here, not true host loopback. Still LAN-unreachable.
+RCON_HOST = os.environ.get("RCON_HOST", "127.0.0.1")  # with Wings: the pterodactyl0 bridge gateway
 RCON_PORT = 27015
-ENV_FILE = "/home/curso/homesrv_webstack/config/homepage/.env"
-STATUS_DIR = "/home/curso/homesrv_webstack/config/homepage/update-status/factorio"
+ENV_FILE = os.path.expanduser("~/homesrv_webstack/config/homepage/.env")
+STATUS_DIR = os.path.expanduser("~/homesrv_webstack/config/homepage/update-status/factorio")
 STATUS_FILE = os.path.join(STATUS_DIR, "status.json")
 
 SERVERDATA_AUTH = 3

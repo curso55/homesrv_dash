@@ -21,29 +21,6 @@ services:
       - "homepage.server=homesrv-docker"
       - "homepage.container=caddy"
 
-  dashy:
-    image: lissy93/dashy:latest
-    container_name: dashy
-    ports:
-      - "3000:8080"
-    env_file:
-      - ./dashy/dashy.env
-    environment:
-      - NODE_EXTRA_CA_CERTS=/app/user-data/caddy_root.crt
-    volumes:
-      - ./dashy/conf.yml:/app/user-data/conf.yml
-      - ./dashy/dark.css:/app/user-data/dark.css
-      - /home/curso/caddy_root.crt:/app/user-data/caddy_root.crt:ro
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD", "node", "/app/services/healthcheck.js"]
-      interval: 1m30s
-      timeout: 10s
-      retries: 3
-      start_period: 30s
-
   uptime-kuma:
     image: louislam/uptime-kuma:latest
     container_name: uptime-kuma
@@ -93,7 +70,6 @@ services:
       - "homepage.group=Infrastructure & Network"
       - "homepage.name=Glances"
       - "homepage.icon=glances.png"
-      - "homepage.href=http://192.168.2.245:61208"
       - "homepage.description=System Performance Monitor"
       - "homepage.server=homesrv-docker"
       - "homepage.container=glances"

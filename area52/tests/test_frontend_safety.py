@@ -32,13 +32,21 @@ def test_no_inline_event_handler_attributes():
     assert m is None, f"inline event handler attribute found: {m.group(0) if m else ''}"
 
 
-def test_v2_shell_ids_present():
+def test_shell_ids_present():
     html = (FRONTEND / "index.html").read_text()
-    for i in ("favicon", "pill", "c-up", "c-deg", "c-down", "utc", "kiosk-ind", "attention", "zones",
-              "vitals-rail", "vitals", "sections", "utilities", "events-rail", "events"):
+    for i in ("favicon", "status", "age", "kiosk-ind", "attention", "banner", "map", "sections", "events", "dialog",
+              "search"):
         assert f'id="{i}"' in html, i
     for f in ("area52-warn.svg", "area52-bad.svg"):
         assert (FRONTEND / "icons" / f).is_file()
+
+
+def test_icons_stay_small():
+    assert sum(p.stat().st_size for p in (FRONTEND / "icons").glob("*.png")) < 60_000
+
+
+def test_no_ai_left_in_frontend():
+    assert not any("api/ai" in p.read_text() for p in FRONTEND.rglob("*.js"))
 
 
 def test_hidden_attribute_wins_over_display_rules():
@@ -46,8 +54,7 @@ def test_hidden_attribute_wins_over_display_rules():
     assert "[hidden] { display: none !important; }" in css
 
 
-def test_phone_header_and_dark_scrollbars():
+def test_dark_theme_only():
     css = (FRONTEND / "app.css").read_text()
     assert "color-scheme: dark;" in css
-    assert "scrollbar-width: none;" in css
-    assert "@media (max-width: 600px) { .clocks { display: none; } }" in css
+    assert "prefers-color-scheme" not in css

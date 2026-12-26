@@ -1,4 +1,4 @@
-"""HTTP surface: /api/tab/{name}, /api/health, and the static frontend."""
+"""HTTP surface: /api/tab/{name}, /api/topology, /api/history, /api/health, and the static frontend."""
 import asyncio
 import hmac
 import http.cookiejar
@@ -26,6 +26,8 @@ logging.getLogger("httpx").setLevel(logging.WARNING)  # INFO lines carry full UR
 
 STRIP = ("client_macs",)  # server-only card fields (MACs never reach the browser)
 SPARK_TTL_S = 300
+HISTORY_TTL_S = 60
+HISTORY_DAYS = 7
 ATTENTION_ORDER = {"down": 0, "stale": 1, "degraded": 2}
 
 
@@ -88,6 +90,9 @@ def create_app(source=dict, poller=None, history_path=None, gate=None):
             await poller.stop()
             await poller.client.aclose()
             for a in getattr(poller, "adapters", []):
+                close = getattr(a, "close", None)  # an adapter's own background task
+                if close is not None:
+                    await close()
                 client = getattr(a, "_client", None)
                 if client is not None:
                     await client.aclose()
@@ -133,6 +138,31 @@ def create_app(source=dict, poller=None, history_path=None, gate=None):
             spark_cache["data"] = await asyncio.to_thread(graphs.read_spark, history_path)
             spark_cache["at"] = now
         return spark_cache["data"]
+
+    @app.get("/api/topology")
+    def topology():
+        cards, now = source(), time.time()  # snapshot only: never triggers a router request
+        topo, containers = _get(cards, "topology"), _get(cards, "containers")
+        status, reason = effective(topo, now)
+        states = {}
+        if effective(containers, now)[0] in ("up", "degraded"):
+            rows = (containers.get("table") or {}).get("rows") or []
+            states = {str(r[0]): str(r[1]) for r in rows if r and len(r) >= 2}
+        return {"status": status, "reason": reason, "updated": topo.get("updated"), "interval": topo.get("interval"),
+                "topology": topo.get("topology"), "containers": states}
+
+    history_cache = {"at": None, "data": None}
+
+    @app.get("/api/history")
+    async def card_history():
+        now = time.monotonic()
+        if history_cache["at"] is None or now - history_cache["at"] > HISTORY_TTL_S:
+            to = int(time.time())
+            cards = {} if history_path is None else await asyncio.to_thread(
+                history.read_card_events, history_path, HISTORY_DAYS, to)
+            history_cache["data"] = {"from": to - HISTORY_DAYS * 86400, "to": to, "cards": cards}
+            history_cache["at"] = now
+        return history_cache["data"]
 
     @app.get("/api/graph/{cid}")
     async def graph(cid: str, rng: Literal["24h", "7d", "30d"] = Query("24h", alias="range")):

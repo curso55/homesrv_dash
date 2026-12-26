@@ -1,492 +1,463 @@
-// DOM rendering + polling. Every upstream string goes through textContent, never HTML parsing.
+// Polling, tabs, header, dialogs, search and kiosk.
 import {
-  resolveTab, ageSeconds, effectiveStatus, ageText, formatValue, nextFailures, bannerText,
-  cardKey, seriesData, statusMark, pillState, attentionTotal, titleText, faviconFor, dataAge, sinceText, keyToTab,
-  VITALS, vitalValue, sparkPath, sparkLast, sparkDelta, deltaText, groupEvents, eventTone,
-  isKiosk, kioskNext, kioskRemainingMs,
+  TAB_NAMES, TAB_TITLES, resolveTab, effectiveStatus, formatValue, nextFailures, bannerText, statusMark, statusText,
+  statusTone, attentionTotal, titleText, faviconFor, dataAge, sinceText, keyToTab, groupEvents, eventTone, dayTicks,
+  historyNote, isKiosk, kioskNext, kioskRemainingMs, kioskStep,
 } from "./status.js";
+import { el, icon, isWide, paintSparks, updateSlot } from "./cards.js";
+import { segments, unseenChange, mergeEvents, searchItems, searchExtras, serviceState, validLab, fallbackLab } from "./map.js";
+import { renderOverview, drawWires, openService } from "./overview.js";
 
 const POLL_MS = 10000;
 const SPARK_MS = 5 * 60000;
 const EVENTS_MS = 30000;
-const SVG_NS = "http://www.w3.org/2000/svg";
-let spark = { x: [], series: {} };
-let events = [];
-let eventFilter = "all";
-const graphRange = new Map(); // card id -> range picked during this tab visit
+const $ = (id) => document.getElementById(id);
+const clockTime = (date) => date.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+
 let current = resolveTab(location.hash);
 let failures = 0;
 let forbidden = false;
 let lastData = null;
-let timer = null;
-let aiInflight = false; // one AI request at a time, so polls don't stack on a pending login prompt
-let aiLocked = false; // login cancelled: stop re-prompting until the AI tab is opened again
 let lastSummary = null;
 let lastOkMs = null;
-let pendingFocus = null; // card id to focus after an attention-strip jump
-let attnKey = "";
-
-function el(tag, cls, text) {
-  const e = document.createElement(tag);
-  if (cls) e.className = cls;
-  if (text !== undefined && text !== null) e.textContent = String(text);
-  return e;
-}
-
-function renderStats(stats) {
-  const wrap = el("div", "stats");
-  for (const s of stats) {
-    const tile = el("div", "stat");
-    tile.append(el("div", "stat-label", s.label), el("div", `stat-value tone-${s.tone || "neutral"}`, formatValue(s.value)));
-    if (s.spark) {
-      tile.dataset.spark = s.spark;
-      tile.dataset.tone = s.tone && s.tone !== "neutral" ? s.tone : "info";
-      if (s.delta) tile.dataset.delta = "1";
-    }
-    wrap.append(tile);
-  }
-  return wrap;
-}
-
-function renderTable(table) {
-  if (!table.rows.length) return el("div", "empty", table.empty || "Nothing to show");
-  const wrap = el("div", "tbl-wrap");
-  const t = el("table", "tbl");
-  const head = el("tr");
-  for (const c of table.columns) head.append(el("th", "", c));
-  t.append(head);
-  for (const row of table.rows) {
-    const tr = el("tr");
-    for (const v of row) {
-      const td = el("td", "", formatValue(v));
-      td.title = formatValue(v);
-      tr.append(td);
-    }
-    t.append(tr);
-  }
-  wrap.append(t);
-  return wrap;
-}
-
-function renderFeed(feed) {
-  const ul = el("ul", "feed");
-  for (const f of feed) {
-    const li = el("li", f.tone ? `tone-${f.tone}` : "");
-    li.append(el("span", "feed-time", formatValue(f.time)), el("span", "feed-text", f.text));
-    ul.append(li);
-  }
-  return ul;
-}
-
-function letterFallback(img, letter, cls) {
-  img.addEventListener("error", () => img.replaceWith(el("span", cls, letter)), { once: true });
-}
-
-function renderIcon(card) {
-  if (!card.icon) return el("span", "card-icon letter", (card.title || "?")[0]);
-  const img = el("img", "card-icon");
-  img.alt = "";
-  img.src = `icons/${card.icon}`;
-  letterFallback(img, (card.title || "?")[0], "card-icon letter");
-  return img;
-}
-
-function wireUtilFallbacks() {
-  for (const img of document.querySelectorAll(".util img")) {
-    const label = img.parentElement.querySelector("span");
-    letterFallback(img, (label?.textContent || "?")[0], "card-icon letter");
-  }
-}
-
-function applyStatus(root, card, nowMs) {
-  const status = effectiveStatus(card, nowMs);
-  const age = ageSeconds(card.updated, nowMs);
-  const why = [status, card.reason, age === null ? "" : `updated ${ageText(age)}`].filter(Boolean).join(" · ");
-  root.title = `${card.title}: ${why}`;
-  root.dataset.status = status;
-  const { shape, label } = statusMark(status);
-  const mark = root.querySelector(".mark");
-  mark.className = `mark mark-${status}`;
-  mark.firstChild.textContent = shape;
-  mark.lastChild.textContent = label;
-  mark.setAttribute("role", "img");
-  mark.setAttribute("aria-label", why);
-  const reason = root.querySelector(".reason");
-  const text = status === "up" ? "" : card.reason || (status === "stale" && age !== null ? `last update ${ageText(age)}` : "");
-  reason.hidden = !text;
-  reason.textContent = text ? `${shape} ${text}` : "";
-  root.querySelector(".card-age").textContent = age === null ? "no data" : ageText(age);
-}
-
-function renderCard(card, nowMs) {
-  const root = el(card.link ? "a" : "div", "card");
-  if (card.link) {
-    root.href = card.link;
-    root.target = "_blank";
-    root.rel = "noopener noreferrer";
-  } else {
-    root.tabIndex = 0;
-  }
-  if ((card.table || card.feed || card.series) && card.wide !== false) root.classList.add("wide");
-
-  const head = el("div", "card-head");
-  const mark = el("span", "mark");
-  mark.append(el("i"), el("span", "mark-label"));
-  head.append(renderIcon(card), el("span", "card-title", card.title), mark);
-  root.append(head, el("div", "reason"));
-
-  if (card.stats && card.stats.length) root.append(renderStats(card.stats));
-  if (card.table) root.append(renderTable(card.table));
-  if (card.feed) root.append(renderFeed(card.feed));
-  if (card.series) {
-    if (card.ranges) root.append(renderRanges(card));
-    root.append(el("div", "chart"));
-  }
-  root.append(el("div", "card-age"));
-  applyStatus(root, card, nowMs);
-  return root;
-}
-
-let rendered = new Map(); // card id -> { el, key, unmount }
+let timer = null;
+let spark = { x: [], series: {} };
+let events = [];
+let eventFilter = "all";
+let history = null;
+let topology = null; // the last /api/topology answer
+let lab = null; // homelab.json, once it has loaded and looks right
+let labRequest = null;
+let pollSeq = 0; // only the newest poll may move the banner and the failure count
+let dialog = null; // { slots, returnFocus, historyFailed } while the card dialog is open
+const known = new Map(); // card id -> { card, tab }: the newest copy from any tab
+const loadedTabs = new Set();
+const rendered = new Map(); // card id -> slot (see cards.js)
 let structure = "";
+let problemsKey = "";
+let searchReturnFocus = null;
 
-function resetRendered() {
-  for (const r of rendered.values()) if (r.unmount) r.unmount();
-  rendered = new Map();
+async function getJson(url) {
+  const r = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(8000) });
+  if (!r.ok) throw Object.assign(new Error(`HTTP ${r.status}`), { status: r.status });
+  return r.json();
+}
+
+async function fetchTab(tab) {
+  const data = await getJson(`api/tab/${tab}`);
+  for (const sec of data.sections) for (const card of sec.cards) known.set(card.id, { card, tab });
+  loadedTabs.add(tab);
+  if (data.summary) lastSummary = data.summary;
+  return data;
+}
+
+/* page */
+
+function resetPage() {
+  for (const slot of rendered.values()) slot.unmount?.();
+  rendered.clear();
   structure = "";
+  $("sections").replaceChildren();
 }
 
-function carryState(oldEl) {
-  // Capture offsets from the OLD element before it's detached by replaceWith (detached scrollTop/Left reads as 0).
-  const offsets = [];
-  for (const [sel, prop] of [[".tbl-wrap", "scrollLeft"], [".tbl-wrap", "scrollTop"], [".feed", "scrollTop"]]) {
-    const a = oldEl.querySelector(sel);
-    if (a) offsets.push([sel, prop, a[prop]]);
+// The Overview's map. False if it cannot be drawn: the plain cards then take its place.
+function renderMap(data) {
+  const map = $("map");
+  try {
+    map.hidden = false;
+    renderOverview(map, { tab: data, topology, homelab: lab ?? fallbackLab(data), spark, now: Date.now() }, openDialog);
+    drawWires(map);
+    return true;
+  } catch (err) {
+    console.error(err);
+    map.hidden = true;
+    map.replaceChildren();
+    return false;
   }
-  return (fresh) => {
-    for (const [sel, prop, value] of offsets) {
-      const b = fresh.querySelector(sel);
-      if (b) b[prop] = value;
-    }
-  };
-}
-
-function chartColors() {
-  const cs = getComputedStyle(document.documentElement);
-  const v = (name) => cs.getPropertyValue(name).trim();
-  return { info: v("--info"), good: v("--good"), warn: v("--warn"), bad: v("--bad"), neutral: v("--text"),
-           grid: v("--line"), axis: v("--muted") };
-}
-
-function mountChart(box, series) {
-  if (!window.uPlot) return null;
-  const c = chartColors();
-  const width = () => Math.max(box.clientWidth, 200);
-  const opts = {
-    width: width(), height: 160,
-    scales: { x: { time: true } },
-    axes: [{ stroke: c.axis, grid: { stroke: c.grid } }, { stroke: c.axis, grid: { stroke: c.grid }, label: series.unit }],
-    series: [{}, ...series.lines.map((l) => ({ label: l.label, stroke: c[l.tone || "neutral"], width: 1.5 }))],
-  };
-  const u = new window.uPlot(opts, seriesData(series), box);
-  const ro = new ResizeObserver(() => u.setSize({ width: width(), height: 160 }));
-  ro.observe(box);
-  return () => { ro.disconnect(); u.destroy(); };
-}
-
-function structureOf(data) {
-  return data.tab + "|" + data.sections.map((s) => s.label + ":" + s.cards.map((c) => c.id).join(",")).join("|");
 }
 
 function render(data) {
+  if (data.tab === "dashboard" && renderMap(data)) return resetPage();
   const now = Date.now();
-  const container = document.getElementById("sections");
-  const shape = structureOf(data);
+  const shape = data.tab + data.sections.map((s) => s.label + s.cards.map((c) => c.id)).join("|");
   if (shape !== structure) {
-    resetRendered();
-    const frag = document.createDocumentFragment();
+    resetPage();
     for (const sec of data.sections) {
-      const s = el("section", "section");
-      s.append(el("h2", "section-label", sec.label));
+      const s = el("section");
       const grid = el("div", "grid");
       for (const c of sec.cards) {
-        const ph = el("div", "card placeholder");
+        const ph = el("div", "card box");
         grid.append(ph);
         rendered.set(c.id, { el: ph, key: null, unmount: null });
       }
-      s.append(grid);
-      frag.append(s);
+      s.append(el("h2", "lab", sec.label), grid);
+      $("sections").append(s);
     }
-    container.replaceChildren(frag);
     structure = shape;
   }
-  for (const sec of data.sections) {
-    for (const c of sec.cards) {
-      const slot = rendered.get(c.id);
-      const key = cardKey(c);
-      if (slot.key === key) {
-        applyStatus(slot.el, c, now); // unchanged content: only age/staleness move
-        continue;
-      }
-      const fresh = renderCard(c, now);
-      const hadFocus = slot.el.contains(document.activeElement);
-      if (slot.unmount) slot.unmount();
-      const restore = carryState(slot.el);
-      slot.el.replaceWith(fresh);
-      restore(fresh);
-      if (hadFocus) fresh.focus({ preventScroll: true });
-      const box = fresh.querySelector(".chart");
-      rendered.set(c.id, { el: fresh, key, unmount: box && c.series ? mountChart(box, c.series) : null });
-      const picked = graphRange.get(c.id);
-      if (picked && c.ranges) loadRange(c.id, picked);
-    }
-  }
-  afterRender();
+  for (const sec of data.sections) for (const c of sec.cards) updateSlot(rendered.get(c.id), c, now, spark);
+  // A section with one narrow card shares its row with the next narrow one.
+  [...$("sections").children].forEach((s, i) => {
+    const cards = data.sections[i].cards;
+    s.classList.toggle("wide", cards.length > 1 || cards.some(isWide));
+  });
 }
 
-function renderCommand(summary) {
-  if (!summary) return;
-  const c = summary.counts;
-  const p = pillState(summary);
-  const pill = document.getElementById("pill");
-  pill.textContent = p.text;
-  pill.className = `pill tone-${p.tone}`;
-  document.getElementById("c-up").textContent = String(c.up);
-  document.getElementById("c-deg").textContent = String(c.degraded + c.stale);
-  document.getElementById("c-down").textContent = String(c.down);
+/* header and problems */
+
+function renderHeader() {
+  const s = lastSummary;
+  if (!s) return;
+  const tone = statusTone(s);
+  $("status").textContent = `${statusMark(tone).shape} ${statusText(s)}`;
+  $("status").className = `st mark-${tone}`;
   for (const a of document.querySelectorAll("nav a")) {
-    const n = summary.per_tab[a.dataset.tab] || 0;
-    const b = a.querySelector(".badge");
-    b.hidden = n === 0;
-    b.textContent = String(n);
-    b.title = `${n} card${n === 1 ? "" : "s"} need attention`;
+    const n = s.per_tab[a.dataset.tab] || 0;
+    const badge = a.querySelector(".badge");
+    badge.hidden = n === 0;
+    badge.textContent = String(n);
+    badge.title = `${n} card${n === 1 ? " needs" : "s need"} attention`;
   }
-  document.title = titleText(attentionTotal(summary));
-  const icon = document.getElementById("favicon");
-  const href = faviconFor(summary);
-  if (icon.getAttribute("href") !== href) icon.setAttribute("href", href);
+  document.title = titleText(attentionTotal(s));
+  if ($("favicon").getAttribute("href") !== faviconFor(s)) $("favicon").setAttribute("href", faviconFor(s));
 }
 
-function focusCard(id) {
-  const slot = rendered.get(id);
-  if (!slot) return;
-  slot.el.scrollIntoView({ block: "center" });
-  slot.el.focus({ preventScroll: true });
-  pendingFocus = null;
-}
-
-function renderAttention(summary) {
-  const box = document.getElementById("attention");
-  const items = summary?.attention || [];
+function renderProblems() {
+  const box = $("attention");
+  const items = lastSummary?.attention ?? [];
   box.hidden = items.length === 0;
   const key = JSON.stringify(items);
-  if (key !== attnKey) {
-    attnKey = key;
+  if (key !== problemsKey) {
+    problemsKey = key;
+    const focused = document.activeElement?.closest("#attention button")?.dataset.open;
     box.replaceChildren(...items.map((a) => {
       const { shape, label } = statusMark(a.status);
-      const row = el("div", `attn-row attn-${a.status}`);
-      const what = el("span", "what");
-      what.append(el("b", "", a.title), document.createTextNode(a.reason ? ` · ${a.reason}` : ""));
-      const link = el("a", "", "View ›");
-      link.href = `#${a.tab}`;
-      link.addEventListener("click", () => {
-        pendingFocus = a.id;
-        if (current === a.tab) focusCard(a.id);
-      });
-      row.append(el("span", "sev", `${shape} ${label}`), what, el("span", "since"), link);
-      return row;
+      const line = el("button", `al ${a.status === "down" ? "bad" : "warn"}`);
+      line.type = "button";
+      line.dataset.open = a.id;
+      line.dataset.tab = a.tab;
+      line.append(el("span", "", `${shape} ${label}`), el("b", "", a.title), el("span", "why", a.reason),
+                  el("span", "since s"));
+      return line;
     }));
+    if (focused) box.querySelector(`[data-open="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
   }
   const now = Date.now();
   box.querySelectorAll(".since").forEach((s, i) => { s.textContent = sinceText(items[i]?.since, now); });
 }
 
-function afterRender() {
-  paintSparks(document.getElementById("sections"));
-  renderVitals();
-  if (pendingFocus) { const id = pendingFocus; pendingFocus = null; focusCard(id); }
-}
+/* card dialog */
 
-function sparkSvg(values, tone, h) {
-  const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("viewBox", `0 0 120 ${h}`);
-  svg.setAttribute("preserveAspectRatio", "none");
-  svg.setAttribute("class", `spark tone-${tone || "info"}`);
-  svg.setAttribute("aria-hidden", "true");
-  const p = document.createElementNS(SVG_NS, "path");
-  p.setAttribute("d", sparkPath(values, 120, h));
-  svg.append(p);
-  return svg;
-}
-
-function paintSparks(root) {
-  for (const tile of root.querySelectorAll(".stat[data-spark]")) {
-    tile.querySelector(".spark")?.remove();
-    tile.querySelector(".delta")?.remove();
-    const values = spark.series[tile.dataset.spark];
-    if (!values || sparkLast(values) === null) continue;
-    if (tile.dataset.delta) tile.append(el("div", "delta", deltaText(sparkDelta(values))));
-    tile.append(sparkSvg(values, tile.dataset.tone, 16));
-  }
-}
-
-function renderVitals() {
-  if (current !== "dashboard" || !lastData) return;
-  const cards = {};
-  for (const sec of lastData.sections) for (const c of sec.cards) cards[c.id] = c;
-  const rows = [];
-  for (const v of VITALS) {
-    if (v.group) { rows.push(el("div", "vgroup", v.group)); continue; }
-    const val = vitalValue(v, cards);
-    const vv = el("div", "v", val === null ? "—" : formatValue(val));
-    if (v.unit) vv.append(el("small", "", ` ${v.unit}`));
-    const scaled = (spark.series[v.key] || []).map((x) => (typeof x === "number" ? x * (v.scale || 1) : null));
-    const nums = scaled.filter((x) => x !== null);
-    const wrap = el("div", "spark-wrap");
-    if (nums.length) {
-      wrap.title = `24h ${formatValue(Math.min(...nums))}–${formatValue(Math.max(...nums))} ${v.unit}`.trim();
-      wrap.append(sparkSvg(scaled, "info", 26));
+// Call before a dialog opens: returns a function that puts focus back on the opener, or on its
+// replacement if a refresh has rebuilt it meanwhile.
+function focusReturner(node) {
+  const id = node?.dataset?.open ?? node?.closest?.(".card")?.dataset.id;
+  const inProblems = Boolean(node?.closest?.("#attention"));
+  const mapKey = node?.closest?.("#map [data-key]")?.dataset.key;
+  const index = [...(node?.closest?.(".card")?.querySelectorAll("button") ?? [])].indexOf(node);
+  return () => {
+    let target = node;
+    if (!node?.isConnected && mapKey) {
+      target = document.querySelector(`#map [data-key="${CSS.escape(mapKey)}"]`);
+    } else if (!node?.isConnected && id) {
+      const q = CSS.escape(id);
+      target = (inProblems && document.querySelector(`#attention [data-open="${q}"]`))
+        || document.querySelectorAll(`#sections .card[data-id="${q}"] button`)[Math.max(index, 0)];
     }
-    const row = el("div", "vrow");
-    row.append(el("div", "k", v.label), vv, wrap);
-    rows.push(row);
-  }
-  document.getElementById("vitals").replaceChildren(...rows);
+    target?.focus({ preventScroll: true });
+  };
 }
 
-async function pollSpark() {
-  if (document.hidden) return;
-  try {
-    const r = await fetch("api/spark", { cache: "no-store", signal: AbortSignal.timeout(8000) });
-    if (!r.ok) return;
-    spark = await r.json();
-    paintSparks(document);
-    renderVitals();
-  } catch { /* the main poll's banner covers outages */ }
+// cards: card objects as the API returns them. link: shown as "Open" inside the dialog.
+function openDialog({ title, cards, link }, returnFocus = focusReturner(document.activeElement)) {
+  closeDialog();
+  const body = $("dialog-body");
+  const slots = cards.map((card) => {
+    const block = el("div", "dcard");
+    const ph = el("div");
+    const past = el("div", "past");
+    block.append(ph, past);
+    body.append(block);
+    return { card, past, slot: { el: ph, key: null, unmount: null } };
+  });
+  dialog = { slots, returnFocus, historyFailed: false };
+  $("dialog-title").textContent = title;
+  $("dialog").classList.toggle("single", cards.length === 1);
+  const a = $("dialog-link");
+  a.hidden = !link?.startsWith("https://");
+  if (!a.hidden) a.href = link;
+  $("dialog").showModal();
+  refreshDialog();
+  loadHistory();
 }
+
+function refreshDialog() {
+  if (!dialog) return;
+  const now = Date.now();
+  for (const d of dialog.slots) {
+    const card = known.get(d.card.id)?.card ?? d.card;
+    updateSlot(d.slot, card, now, spark, true);
+    if (!card.nohistory) renderPast(d.past, card, now);
+  }
+}
+
+// Removes the dialog's charts and content. Safe to call twice (before reopening, and on the close event).
+function closeDialog() {
+  if (!dialog) return null;
+  const { slots, returnFocus } = dialog;
+  for (const d of slots) d.slot.unmount?.();
+  dialog = null;
+  $("dialog-body").replaceChildren();
+  if ($("dialog").open) $("dialog").close();
+  return returnFocus;
+}
+
+$("dialog").addEventListener("close", () => {
+  if ($("dialog").open) return; // the close event of a dialog that was reopened at once
+  closeDialog()?.();
+});
+
+async function openCard(id, tab) {
+  if (!known.has(id)) await fetchTab(resolveTab(tab)).catch(() => {}); // no tab given: the Overview
+  const card = known.get(id)?.card;
+  if (card) openDialog({ title: card.title, cards: [card], link: card.link });
+}
+
+async function loadHistory() {
+  const asking = dialog; // a failure belongs to the dialog that asked
+  try {
+    history = await getJson("api/history");
+  } catch {
+    asking.historyFailed = true; // an earlier answer, if any, stays on screen
+  }
+  refreshDialog();
+}
+
+function renderPast(box, card, now) {
+  const note = historyNote(history, dialog.historyFailed);
+  if (note) {
+    box.replaceChildren(el("p", "s", note));
+    return;
+  }
+  const { from, to } = history;
+  const changes = history.cards[card.id] ?? [];
+  const status = effectiveStatus(card, now);
+  const spans = segments(changes, status, from, to, card.status);
+  const bar = el("span", "tl");
+  bar.setAttribute("role", "img");
+  const bad = spans.filter((s) => s.status !== "unknown").length;
+  const said = [bad && `${bad} unhealthy period${bad === 1 ? "" : "s"}`, bad < spans.length && "part unknown"].filter(Boolean);
+  bar.setAttribute("aria-label", `Last 7 days: ${said.join(", ") || "no trouble"}`);
+  for (const s of spans) {
+    const i = el("i", s.status);
+    i.style.setProperty("left", `${s.left}%`);
+    i.style.setProperty("width", `${s.width}%`);
+    i.title = statusMark(s.status).label;
+    bar.append(i);
+  }
+  const days = el("div", "days s");
+  days.setAttribute("aria-hidden", "true");
+  for (const t of dayTicks(from, to).filter((t) => t.left <= 92)) {
+    const d = el("span", "", t.label);
+    d.style.setProperty("left", `${t.left}%`);
+    days.append(d);
+  }
+  const lines = changes.slice(-5).reverse().map((e) => {
+    const { shape, label } = statusMark(e.to);
+    const when = formatValue(new Date(e.ts * 1000).toISOString());
+    return el("li", "", `${when}  ${shape} ${label}${e.reason ? `: ${e.reason}` : ""}`);
+  });
+  if (unseenChange(changes, status)) lines.unshift(el("li", "", `Now: ${statusMark(status).label}`));
+  const list = el("ul", "s");
+  list.append(...(lines.length ? lines : [el("li", "", "No changes in the last 7 days")]));
+  box.replaceChildren(el("p", "lab", "Last 7 days"), bar, days, list);
+}
+
+/* search */
+
+// Everything search can find: every card, and homelab.json's other services and links.
+function searchList() {
+  const cards = [...known.values()]
+    .map(({ card, tab }) => ({ title: card.title, icon: card.icon, link: card.link, card, sub: TAB_TITLES[tab] }));
+  const extras = searchExtras(lab, cards.map((c) => c.title)).map((x) => ({
+    ...x, icon: x.icon ?? known.get(x.service?.cards?.[0])?.card.icon, sub: x.service ? "Service" : "Link",
+  }));
+  return cards.concat(extras).sort((a, b) => a.title.localeCompare(b.title));
+}
+
+// The same dialog a click on the map opens.
+function openFoundService(service) {
+  const cards = new Map([...known].map(([id, k]) => [id, k.card]));
+  const ctx = { cards, containers: topology?.containers ?? {}, now: Date.now(), open: (d) => openDialog(d, searchReturnFocus) };
+  openService(ctx, service, serviceState(service, cards, ctx.containers, ctx.now));
+}
+
+// Enter or click opens the link, or the card's dialog when there is none.
+function resultRow(item) {
+  const row = el(item.link ? "a" : "button", "result");
+  if (item.link) {
+    row.href = item.link;
+    row.target = "_blank";
+    row.rel = "noopener noreferrer";
+  } else {
+    row.type = "button";
+  }
+  row.dataset.key = item.card?.id ?? item.link ?? item.title;
+  row.append(icon(item.icon, item.title), el("span", "name", item.title),
+             el("span", "s", item.link ? `${item.sub} ↗` : item.sub));
+  row.addEventListener("click", () => {
+    $("search").close();
+    if (item.service) openFoundService(item.service);
+    else if (!item.link) openDialog({ title: item.title, cards: [item.card], link: item.link }, searchReturnFocus);
+  });
+  const li = el("li");
+  li.append(row);
+  return li;
+}
+
+function renderResults() {
+  const hits = searchItems($("search-input").value, searchList());
+  const focused = document.activeElement?.closest("#search-results .result")?.dataset.key;
+  $("search-results").replaceChildren(...(hits.length ? hits.map(resultRow) : [el("li", "s", "Nothing found")]));
+  if (focused === undefined) return;
+  const same = [...$("search-results").querySelectorAll(".result")].find((r) => r.dataset.key === focused);
+  (same ?? $("search-input")).focus();
+}
+
+function openSearch() {
+  searchReturnFocus = focusReturner(document.activeElement);
+  $("search-input").value = "";
+  renderResults();
+  $("search").showModal();
+  $("search-input").focus();
+  const missing = TAB_NAMES.filter((t) => !loadedTabs.has(t));
+  // the topology carries the container states a service without a card needs
+  Promise.allSettled([loadLab(), fetchTopology(), ...missing.map(fetchTab)]).then(renderResults);
+}
+
+$("search").addEventListener("close", () => {
+  if (!$("dialog").open) searchReturnFocus?.(); // else the card dialog returns it later
+});
+$("search-btn").addEventListener("click", openSearch);
+$("search-input").addEventListener("input", renderResults);
+$("search-input").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter") return;
+  e.preventDefault(); // the form would only close the dialog
+  $("search-results").querySelector(".result")?.click();
+});
+$("search").addEventListener("keydown", (e) => {
+  if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+  const rows = [$("search-input"), ...$("search-results").querySelectorAll(".result")];
+  e.preventDefault();
+  rows[(rows.indexOf(document.activeElement) + (e.key === "ArrowDown" ? 1 : -1) + rows.length) % rows.length].focus();
+});
+
+/* event log */
 
 function renderEvents() {
   const shown = eventFilter === "all" ? events : events.filter((e) => e.kind === eventFilter);
   const out = [];
-  for (const g of groupEvents(shown, Date.now())) {
-    out.push(el("li", "day", g.day));
+  for (const g of groupEvents(mergeEvents(shown), Date.now())) {
+    out.push(el("li", "day lab", g.day));
     for (const e of g.items) {
       const when = new Date(e.ts * 1000);
-      const t = el("time", "", when.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }));
+      const t = el("time", "m d", clockTime(when));
       t.dateTime = when.toISOString();
-      const tx = el("div", "tx", e.from ? `${e.title} ${e.from} → ${e.to}` : e.title);
-      if (e.reason) tx.append(el("small", "", e.reason));
-      const li = el("li");
-      li.append(t, el("span", `mk tone-${eventTone(e.to)}`, e.to === "new" ? "+" : statusMark(e.to).shape), tx);
+      const names = e.titles.join(", ");
+      const tx = el("div", "", e.to === "new" ? names : `${names}: ${e.to}`);
+      if (e.reason) tx.append(el("div", "s", e.reason));
+      const li = el("li", "event");
+      li.append(t, el("span", `tone-${eventTone(e.to)}`, e.to === "new" ? "+" : statusMark(e.to).shape), tx);
       out.push(li);
     }
   }
-  if (!out.length) out.push(el("li", "empty", "No events yet"));
-  document.getElementById("events").replaceChildren(...out);
+  if (!out.length) out.push(el("li", "s", "No events yet"));
+  $("event-list").replaceChildren(...out);
 }
 
 async function pollEvents() {
-  if (document.hidden || current === "ai") return;
+  if (document.hidden || current !== "dashboard") return;
   try {
-    const r = await fetch("api/events?limit=100", { cache: "no-store", signal: AbortSignal.timeout(8000) });
-    if (!r.ok) return;
-    events = (await r.json()).events;
+    events = (await getJson("api/events?limit=100")).events;
     renderEvents();
   } catch { /* the main poll's banner covers outages */ }
 }
 
-for (const b of document.querySelectorAll(".chip[data-f]")) {
+for (const b of document.querySelectorAll("[data-f]")) {
   b.addEventListener("click", () => {
     eventFilter = b.dataset.f;
-    for (const o of document.querySelectorAll(".chip[data-f]")) o.setAttribute("aria-pressed", String(o === b));
+    for (const o of document.querySelectorAll("[data-f]")) o.setAttribute("aria-pressed", String(o === b));
     renderEvents();
   });
 }
 
-function renderRanges(card) {
-  const wrap = el("div", "ranges");
-  wrap.setAttribute("role", "group");
-  wrap.setAttribute("aria-label", "Graph range");
-  for (const r of card.ranges) {
-    const b = el("button", "chip", r);
-    b.type = "button";
-    b.setAttribute("aria-pressed", String((graphRange.get(card.id) || card.range) === r));
-    b.addEventListener("click", (ev) => {
-      ev.preventDefault();
-      graphRange.set(card.id, r);
-      loadRange(card.id, r);
-    });
-    wrap.append(b);
-  }
-  return wrap;
+/* polling and tabs */
+
+async function pollSpark() {
+  if (document.hidden) return;
+  try {
+    spark = await getJson("api/spark");
+    paintSparks(document, spark);
+    if (current === "dashboard" && lastData?.tab === current) render(lastData);
+  } catch { /* the main poll's banner covers outages */ }
 }
 
-async function loadRange(id, r) {
-  try {
-    const resp = await fetch(`api/graph/${encodeURIComponent(id)}?range=${encodeURIComponent(r)}`,
-                             { cache: "no-store", signal: AbortSignal.timeout(8000) });
-    if (!resp.ok) return;
-    const c = await resp.json();
-    if (graphRange.get(id) !== r) return; // a newer pick (or a tab switch) superseded this response
-    const slot = rendered.get(id);
-    const box = slot?.el.querySelector(".chart");
-    if (!box || !c.series) return;
-    if (slot.unmount) slot.unmount();
-    box.replaceChildren();
-    slot.unmount = mountChart(box, c.series);
-    for (const b of slot.el.querySelectorAll(".ranges .chip")) b.setAttribute("aria-pressed", String(b.textContent === r));
-  } catch { /* keep the default chart */ }
+// homelab.json is asked for once. A missing or unreadable file is an answer; a network failure is not.
+function loadLab() {
+  labRequest ??= getJson("homelab.json").then((l) => { if (validLab(l)) lab = l; }, (err) => {
+    if (err.status !== 404 && !(err instanceof SyntaxError)) labRequest = null;
+  });
+  return labRequest;
 }
+
+// Keeps the last answer when a request fails; the map then ages it.
+const fetchTopology = () => getJson("api/topology").then((t) => { topology = t; }, () => {});
 
 async function poll() {
   const wanted = current;
-  const ai = wanted === "ai";
-  if (ai && (aiInflight || aiLocked)) return;
-  if (ai) aiInflight = true;
+  const seq = ++pollSeq;
   try {
-    const url = ai ? "api/ai/tab" : `api/tab/${wanted}`;
-    // The AI tab is behind basic_auth: a timeout would abort the request and close the browser's login prompt.
-    forbidden = false;
-    const r = await fetch(url, { cache: "no-store", signal: ai ? undefined : AbortSignal.timeout(8000) });
-    if (ai && r.status === 401) { aiLocked = true; return; }
-    forbidden = r.status === 403;
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    const data = await r.json();
-    if (data.summary) lastSummary = data.summary;
+    const [data] = await Promise.all([fetchTab(wanted), loadLab(), wanted === "dashboard" ? fetchTopology() : null]);
+    if (seq !== pollSeq) return; // a newer poll is under way: this answer says nothing about now
+    lastData = data;
     lastOkMs = Date.now();
-    if (wanted === current) lastData = data;
+    forbidden = false;
     failures = nextFailures(failures, true);
-  } catch {
+  } catch (err) {
+    if (seq !== pollSeq) return;
+    forbidden = err.status === 403;
     failures = nextFailures(failures, false);
-  } finally {
-    if (ai) aiInflight = false;
   }
-  const banner = document.getElementById("banner");
   const text = bannerText(failures, forbidden);
-  banner.hidden = text === null;
-  if (text !== null) banner.textContent = text;
-  renderCommand(lastSummary);
-  renderAttention(lastSummary);
-  if (lastData && lastData.tab === current) render(lastData); // re-render also ages cards toward stale
+  $("banner").hidden = text === null;
+  $("banner").textContent = text ?? "";
+  renderHeader();
+  renderProblems();
+  if (lastData?.tab === current) render(lastData); // re-rendering also ages cards toward stale
+  refreshDialog();
+  if (dialog && !failures) refreshDialogSources(wanted); // not awaited: the page is already painted
+}
+
+// The open dialog may show cards of another tab: fetch those too, and history.
+async function refreshDialogSources(shownTab) {
+  const others = new Set(dialog.slots.map((d) => known.get(d.card.id)?.tab).filter((t) => t && t !== shownTab));
+  loadHistory();
+  await Promise.allSettled([...others].map(fetchTab));
+  refreshDialog();
 }
 
 function setTab(name) {
   current = name;
-  if (name === "ai") aiLocked = false;
   for (const a of document.querySelectorAll("nav a")) {
-    const on = a.dataset.tab === name;
-    a.classList.toggle("active", on);
-    if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+    if (a.dataset.tab === name) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   }
-  resetRendered();
-  graphRange.clear();
-  document.getElementById("zones").dataset.tab = name;
-  document.getElementById("vitals-rail").hidden = name !== "dashboard";
-  document.getElementById("events-rail").hidden = name === "ai";
-  document.getElementById("sections").replaceChildren();
-  document.getElementById("utilities").hidden = name !== "dashboard";
+  closeDialog();
+  resetPage();
+  $("map").hidden = true;
+  $("sections").dataset.tab = name;
+  $("events").hidden = name !== "dashboard";
   poll();
-  if (name !== "ai") pollEvents();
+  pollEvents();
 }
 
 function schedule() {
@@ -495,17 +466,27 @@ function schedule() {
 }
 
 function tick() {
-  const d = new Date();
-  const clock = document.getElementById("clock");
-  clock.dateTime = d.toISOString();
-  clock.textContent = d.toLocaleString("en-US", {
-    weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
-  });
-  const age = dataAge(lastOkMs, d.getTime());
-  const utc = document.getElementById("utc");
-  utc.textContent = `${d.toISOString().slice(11, 19)} UTC · ${age.text}`;
-  utc.classList.toggle("tone-warn", age.warn);
+  const now = new Date();
+  $("clock").dateTime = now.toISOString();
+  $("clock").textContent = clockTime(now);
+  const age = dataAge(lastOkMs, now.getTime());
+  $("age").hidden = lastOkMs === null || !age.warn;
+  $("age").textContent = `▲ ${age.text}`;
 }
+
+// A click anywhere on a card or a problem line opens its dialog. Buttons, links and charts keep their own clicks.
+document.querySelector("main").addEventListener("click", (e) => {
+  const opener = e.target.closest("[data-open]");
+  if (opener) return openCard(opener.dataset.open, opener.dataset.tab);
+  const card = e.target.closest("#sections .card");
+  if (!card || e.target.closest("button, a, .chart") || String(getSelection())) return;
+  card.querySelector("[data-open]")?.focus({ preventScroll: true }); // so focus returns here on close
+  openCard(card.dataset.id);
+});
+
+// Wires follow the layout: a new width, late fonts or a font size change.
+new ResizeObserver(() => drawWires($("map"))).observe($("map"));
+document.fonts.ready.then(() => drawWires($("map")));
 
 window.addEventListener("hashchange", () => setTab(resolveTab(location.hash)));
 document.addEventListener("visibilitychange", () => {
@@ -513,14 +494,21 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden) poll();
 });
 document.addEventListener("keydown", (e) => {
+  if (document.querySelector("dialog[open]")) return;
   const t = e.target;
   const editable = t instanceof HTMLElement && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName));
-  const tab = keyToTab(e.key, { ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, editable });
+  const mods = { ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, editable };
+  if (e.key === "/" && !editable && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    e.preventDefault();
+    openSearch();
+    return;
+  }
+  const tab = keyToTab(e.key, mods);
   if (tab) location.hash = `#${tab}`;
 });
+
 tick();
 setInterval(tick, 1000);
-wireUtilFallbacks();
 setTab(current);
 schedule();
 pollSpark();
@@ -529,18 +517,24 @@ setInterval(pollEvents, EVENTS_MS);
 
 if (isKiosk(location.search)) {
   document.body.classList.add("kiosk");
-  const ind = document.getElementById("kiosk-ind");
-  ind.hidden = false;
+  $("kiosk-ind").hidden = false;
   let lastSwitch = Date.now();
   let lastInput = 0;
+  let step = null;
   for (const ev of ["keydown", "pointerdown"]) document.addEventListener(ev, () => { lastInput = Date.now(); });
   setInterval(() => {
     const now = Date.now();
     const left = kioskRemainingMs(lastSwitch, lastInput, now);
-    ind.textContent = `KIOSK · next: ${kioskNext(current).toUpperCase()} in ${Math.ceil(left / 1000)}s`;
+    $("kiosk-ind").textContent = `Kiosk · next: ${TAB_TITLES[kioskNext(current)]} in ${Math.ceil(left / 1000)}s`;
     if (left === 0) {
       lastSwitch = now;
       location.hash = `#${kioskNext(current)}`;
+      step = null;
+      scrollTo(0, 0);
+    } else if (current === "dashboard" && !(lastInput && now - lastInput < 120000) && step !== kioskStep(now - lastSwitch)) {
+      step = kioskStep(now - lastSwitch);
+      const server = document.querySelector('#map [data-anchor="server"] .tab');
+      if (step === "server" && server) server.scrollIntoView(); else scrollTo(0, 0);
     }
   }, 1000);
 }

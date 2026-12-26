@@ -250,6 +250,11 @@ def test_security_kind():
     assert kind_of("tunnel_isolation") == "security" and kind_of("sonarr") == "change"
 
 
+def test_security_cards_keep_their_kind():  # guards the section-label trap
+    from backend.poller import kind_of
+    assert kind_of("clamav") == "security" and kind_of("sonarr") == "change"
+
+
 def test_event_queue_is_capped():
     from backend import history
     seq = ["up"] + ["down", "up"] * history.EVENTS_CAP

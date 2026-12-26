@@ -10,19 +10,27 @@ from .. import history
 from ..cards import card
 from ..fmt import duration, mbit, size
 from ._http import LoginFailed, LoginGate, get_json, need
+from .router_map import build
 
 INTERVAL = 30
 HISTORY_DB = history.DB
 BASE = os.environ.get("UNIFI_URL") or "https://192.168.1.1"
 CARDS = {
-    "udm": {"title": "UDM", "icon": "unifi.png"},
+    "udm": {"title": "Router", "icon": "unifi.png"},
     "ips": {"title": "IPS", "icon": "unifi.png"},
     "wireguard": {"title": "WireGuard", "icon": "wireguard.png"},
     "unifi_clients": {"title": "Clients", "icon": "unifi.png"},
+    "topology": {"title": "Network map", "icon": "unifi.png"},
 }
+SLOW_PATHS = tuple(f"/proxy/network/api/s/default/rest/{p}" for p in ("user", "networkconf", "portforward"))
+SLOW_TTL_S = 600
+SLOW_RETRY_S = 60
+SLOW_BUDGET_S = 20  # hard limit for one whole background refresh
 _client = httpx.AsyncClient(base_url=BASE, timeout=5, verify=False)  # UDM self-signed cert, LAN-only
 _gate = LoginGate(cooldown=1800)
 _logged_in = False
+_slow_cache = {}  # path -> (next try, last good value or None)
+_slow_task = None  # the one background refresh
 
 
 async def _login(env):
@@ -37,10 +45,13 @@ async def _login(env):
     _logged_in = True
 
 
-async def _get(env, path):
-    if not _logged_in:
+async def _get(env, path, optional=False):
+    """optional: a refusal just raises. It never logs in or trips the gate (account lockout risk)."""
+    if not _logged_in and not optional:
         await _login(env)
     r = await _client.get(path)
+    if optional and r.status_code != 200:
+        raise httpx.HTTPStatusError("not 200", request=r.request, response=r)
     if r.status_code == 401:
         await _login(env)
         r = await _client.get(path)
@@ -109,6 +120,63 @@ def clients_card(stas, new_24h=None):
                 **CARDS["unifi_clients"])
 
 
+async def _part(env, path):
+    data = await _get(env, path, optional=True)
+    if not isinstance(data, list) or not all(isinstance(d, dict) for d in data):
+        raise ValueError("not a list of objects")
+    return data
+
+
+async def _refresh_part(env, path):
+    """403 is None for 600 s. A 401 or any other failure keeps the last good value and is retried after 60 s."""
+    value, keep = _slow_cache.get(path, (0, None))[1], SLOW_RETRY_S
+    try:
+        value, keep = await _part(env, path), SLOW_TTL_S
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 403:
+            value, keep = None, SLOW_TTL_S
+    except Exception:  # optional data: whatever went wrong, the next refresh asks again
+        pass
+    finally:  # also when the limit cuts the request off
+        _slow_cache[path] = (time.monotonic() + keep, value)
+
+
+async def _refresh(env, paths):
+    try:
+        async with asyncio.timeout(SLOW_BUDGET_S):
+            await asyncio.gather(*(_refresh_part(env, p) for p in paths))
+    except TimeoutError:
+        pass  # every unanswered part has set its own retry time
+
+
+def _slow(env):
+    """(users, networks, forwards) as last answered. They change rarely and never hold up the router cards:
+    whatever is due is fetched by one background task, and shows from a later poll on."""
+    global _slow_task
+    if _slow_task is None or _slow_task.done():
+        now = time.monotonic()
+        due = [p for p in SLOW_PATHS if now >= _slow_cache.get(p, (0, None))[0]]
+        if due:
+            _slow_task = asyncio.create_task(_refresh(env, due))
+    return tuple(_slow_cache.get(p, (0, None))[1] for p in SLOW_PATHS)
+
+
+async def close():
+    """Shutdown: stop a refresh that is still running, before its client closes."""
+    if _slow_task and not _slow_task.done():
+        _slow_task.cancel()
+        await asyncio.gather(_slow_task, return_exceptions=True)
+
+
+def topology_card(health, devices, stas, slow, now):
+    try:
+        return card("topology", status="up", interval=INTERVAL, topology=build(health, devices, stas, *slow, now),
+                    **CARDS["topology"])
+    except Exception as exc:  # odd router data must not take the other router cards down
+        return card("topology", status="degraded", reason=f"Map data unreadable ({type(exc).__name__})",
+                    interval=INTERVAL, **CARDS["topology"])
+
+
 async def fetch(client, env):
     health = await _get(env, "/proxy/network/api/s/default/stat/health")
     devices = await _get(env, "/proxy/network/api/s/default/stat/device")
@@ -117,5 +185,7 @@ async def fetch(client, env):
         setting = (await _get(env, "/proxy/network/api/s/default/get/setting/ips"))[0]
     except (httpx.HTTPError, ValueError, KeyError, IndexError):  # must not take the other router cards down
         setting = {}
+    slow = _slow(env)  # after the calls above: they are what logs the session in
     new_24h = await asyncio.to_thread(history.new_clients_since, HISTORY_DB, 86400)
-    return [udm_card(health, devices), ips_card(setting, devices, time.time()), wireguard_card(health), clients_card(stas, new_24h)]
+    return [udm_card(health, devices), ips_card(setting, devices, time.time()), wireguard_card(health), clients_card(stas, new_24h),
+            topology_card(health, devices, stas, slow, time.time())]

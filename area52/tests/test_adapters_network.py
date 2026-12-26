@@ -1,6 +1,10 @@
+import asyncio
+import gc
 import json
 import time
+from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from backend.adapters import ids, unifi
@@ -25,6 +29,18 @@ def setup(monkeypatch, routes, calls=None, gate=None):
     monkeypatch.setattr(unifi, "_client", mock_client(routes, calls))
     monkeypatch.setattr(unifi, "_gate", gate or LoginGate(cooldown=1800))
     monkeypatch.setattr(unifi, "_logged_in", False)
+    monkeypatch.setattr(unifi, "_slow_cache", {})
+    monkeypatch.setattr(unifi, "_slow_task", None)
+
+
+def fetch_settled():
+    """A poll, the background refresh it starts, then the poll that shows its answers."""
+    async def scenario():
+        await unifi.fetch(None, ENV)
+        if unifi._slow_task:
+            await unifi._slow_task
+        return await unifi.fetch(None, ENV)
+    return by_id(run(scenario()))
 
 
 def test_unifi_cards(monkeypatch):
@@ -135,6 +151,215 @@ def test_ips_card(monkeypatch, mode, age, label, status, reason):
 def test_ips_setting_failure_keeps_other_cards(monkeypatch):
     cards = ips_fetch(monkeypatch, status=500)
     assert (cards["ips"]["status"], cards["udm"]["status"]) == ("unknown", "up")
+
+
+SLOW = "/proxy/network/api/s/default/rest/"
+
+
+def slow_routes(user=200):
+    routes = unifi_routes()
+    routes[("GET", SLOW + "user")] = (user, {"data": []})
+    routes[("GET", SLOW + "networkconf")] = (200, {"data": []})
+    routes[("GET", SLOW + "portforward")] = (200, {"data": []})
+    return routes
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_topology_card_survives_refused_calls(monkeypatch, status):
+    calls, gate = [], LoginGate(cooldown=1800)
+    setup(monkeypatch, slow_routes(user=status), calls, gate)
+    cards = fetch_settled()
+    t = cards["topology"]["topology"]
+    assert cards["topology"]["status"] == "up" and t["offline"] is None
+    assert (t["networks"], t["forwards"]) == ([], [])
+    assert cards["udm"]["status"] == "up"
+    assert calls.count(("POST", "/api/auth/login")) == 1 and gate.until == 0   # no relogin, gate not tripped
+
+
+def test_slow_router_calls_are_cached(monkeypatch):           # two fetches in a row
+    calls = []
+    setup(monkeypatch, slow_routes(user=403), calls)
+    clock = clock_at(monkeypatch)
+    fetch_settled()
+    fetch_settled()
+    assert calls.count(("GET", SLOW + "user")) == 1
+    clock[0] += 601
+    fetch_settled()
+    assert calls.count(("GET", SLOW + "user")) == 2
+
+
+def clock_at(monkeypatch, start=1000.0):
+    clock = [start]  # only unifi's view of time: asyncio's timers use the real monotonic clock
+    monkeypatch.setattr(unifi, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time))
+    return clock
+
+
+USER = [{"mac": "u1", "name": "Watch", "last_seen": int(time.time()) - 60, "last_ip": "192.0.2.9"}]
+
+
+@pytest.mark.parametrize("status,body", [
+    (500, {}), (206, {"data": []}), (404, {}), (200, "not json"), (200, {}), (200, []), (200, {"data": None}),
+    (200, {"data": {"a": 1}}), (200, {"data": ["not a dict"]})])
+def test_failed_slow_part_keeps_last_good_and_retries_after_60s(monkeypatch, status, body):
+    calls, routes = [], slow_routes()
+    routes[("GET", SLOW + "user")] = (200, {"data": USER})
+    setup(monkeypatch, routes, calls)
+    clock = clock_at(monkeypatch)
+
+    def topology():
+        card = fetch_settled()["topology"]
+        assert card["status"] == "up"
+        return card["topology"]
+
+    assert [o["name"] for o in topology()["offline"]] == ["Watch"]
+    routes[("GET", SLOW + "user")] = (status, body)
+    clock[0] += 601
+    t = topology()
+    assert [o["name"] for o in t["offline"]] == ["Watch"] and t["networks"] == [] and t["radios"] == []
+    clock[0] += 59
+    topology()
+    assert calls.count(("GET", SLOW + "user")) == 2
+    clock[0] += 2
+    topology()
+    assert calls.count(("GET", SLOW + "user")) == 3
+    assert calls.count(("GET", SLOW + "networkconf")) == 2   # per part: the good ones keep their 600 s
+
+
+def test_failed_slow_part_without_last_good_is_none(monkeypatch):
+    routes = slow_routes(user=500)
+    setup(monkeypatch, routes)
+    t = fetch_settled()["topology"]["topology"]
+    assert (t["offline"], t["networks"], t["forwards"]) == (None, [], [])
+
+
+def test_refusal_drops_last_good(monkeypatch):
+    routes = slow_routes()
+    setup(monkeypatch, routes)
+    clock = clock_at(monkeypatch)
+    fetch_settled()
+    routes[("GET", SLOW + "user")] = (403, {})
+    clock[0] += 601
+    assert fetch_settled()["topology"]["topology"]["offline"] is None
+
+
+def hanging(monkeypatch, routes, calls):
+    """A router whose slow paths in the returned set never answer."""
+    hang = set()
+
+    async def handler(request):
+        calls.append((request.method, request.url.path))
+        if request.url.path in hang:
+            await asyncio.sleep(30)
+        status, body = routes.get((request.method, request.url.path), (404, {}))
+        return httpx.Response(status, json=body)
+
+    setup(monkeypatch, routes)
+    monkeypatch.setattr(unifi, "_client", httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://test"))
+    return hang
+
+
+def test_a_hanging_refresh_delays_nothing_runs_once_ends_and_is_retried(monkeypatch):
+    assert unifi.SLOW_BUDGET_S == 20
+    routes, calls = slow_routes(), []
+    routes[("GET", SLOW + "user")] = (200, {"data": USER})
+    hang = hanging(monkeypatch, routes, calls)
+    hang.add(SLOW + "user")
+    monkeypatch.setattr(unifi, "SLOW_BUDGET_S", 0.2)
+    clock = clock_at(monkeypatch)
+
+    async def poll():
+        return by_id(await asyncio.wait_for(unifi.fetch(None, ENV), 0.1))   # under the limit: never waited for
+
+    async def scenario():
+        first = await poll()
+        task = unifi._slow_task
+        await asyncio.sleep(0.02)
+        clock[0] += 10_000                          # however old it looks, no second one while it is alive
+        second = await poll()
+        assert unifi._slow_task is task and not task.done()
+        assert calls.count(("GET", SLOW + "user")) == 1
+        await asyncio.wait_for(task, 1)             # it ends by itself
+        assert first["topology"]["topology"]["offline"] is None and len(second) == 5
+        assert second["topology"]["topology"]["networks"] == []   # the answered parts are kept
+        hang.clear()
+        clock[0] += 59
+        await poll()
+        await unifi._slow_task
+        assert calls.count(("GET", SLOW + "user")) == 1   # not yet due
+        clock[0] += 2
+        await poll()
+        await unifi._slow_task
+        assert calls.count(("GET", SLOW + "user")) == 2
+        assert [o["name"] for o in (await poll())["topology"]["topology"]["offline"]] == ["Watch"]
+
+    run(scenario())
+
+
+def test_401_keeps_last_good_and_retries_after_60s(monkeypatch):
+    calls, routes, gate = [], slow_routes(), LoginGate(cooldown=1800)
+    routes[("GET", SLOW + "user")] = (200, {"data": USER})
+    setup(monkeypatch, routes, calls, gate)
+    clock = clock_at(monkeypatch)
+    fetch_settled()
+    routes[("GET", SLOW + "user")] = (401, {})
+    clock[0] += 601
+    assert [o["name"] for o in fetch_settled()["topology"]["topology"]["offline"]] == ["Watch"]
+    clock[0] += 61
+    fetch_settled()
+    assert calls.count(("GET", SLOW + "user")) == 3
+    assert calls.count(("POST", "/api/auth/login")) == 1 and gate.until == 0
+
+
+def test_refresh_does_not_wait_for_a_request_that_ignores_cancellation(monkeypatch):
+    async def get(env, path, optional=False):
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            await asyncio.sleep(0.2)
+            raise ValueError("late failure")   # must be retrieved, or asyncio logs it
+
+    setup(monkeypatch, slow_routes())
+    monkeypatch.setattr(unifi, "_get", get)
+    monkeypatch.setattr(unifi, "SLOW_BUDGET_S", 0.05)
+    logged = []
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        loop.set_exception_handler(lambda loop, context: logged.append(context["message"]))
+        parts = unifi._slow(ENV)
+        await asyncio.wait_for(unifi._slow_task, 1)
+        gc.collect()
+        return parts
+
+    assert run(scenario()) == (None, None, None) and logged == []
+
+
+def test_close_cancels_a_running_refresh(monkeypatch):
+    routes, calls = slow_routes(), []
+    hang = hanging(monkeypatch, routes, calls)
+    hang.update(SLOW + p for p in ("user", "networkconf", "portforward"))
+    logged = []
+
+    async def scenario():
+        asyncio.get_running_loop().set_exception_handler(lambda loop, context: logged.append(context["message"]))
+        await unifi.fetch(None, ENV)
+        await asyncio.sleep(0.02)
+        task = unifi._slow_task
+        await asyncio.wait_for(unifi.close(), 1)
+        gc.collect()
+        assert task.cancelled()
+        await unifi.close()                       # safe to call twice
+
+    run(scenario())
+    assert logged == []
+
+
+def test_unreadable_map_does_not_take_router_cards_down(monkeypatch):
+    setup(monkeypatch, slow_routes())
+    monkeypatch.setattr(unifi, "build", lambda *a: {}["x"])
+    cards = by_id(run(unifi.fetch(None, ENV)))
+    assert (cards["topology"]["status"], cards["topology"]["reason"]) == ("degraded", "Map data unreadable (KeyError)")
+    assert cards["udm"]["status"] == "up"
 
 
 def test_ids_feed_names_device_and_destination():

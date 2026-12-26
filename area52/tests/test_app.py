@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from backend import history, layout
@@ -108,14 +109,17 @@ def test_lifespan_closes_shared_and_adapter_clients():
     async def aclose_qbit():
         events.append("close-qbit")
 
-    with_client = SimpleNamespace(_client=SimpleNamespace(aclose=aclose_qbit))
+    async def close_task():
+        events.append("close-task")
+
+    with_client = SimpleNamespace(_client=SimpleNamespace(aclose=aclose_qbit), close=close_task)
     without_client = SimpleNamespace()
     fake = SimpleNamespace(start=lambda: events.append("start"), stop=stop,
                             client=SimpleNamespace(aclose=aclose_shared),
                             adapters=[with_client, without_client])
     with TestClient(create_app(source=dict, poller=fake)) as c:
         c.get("/api/health")
-    assert events == ["start", "stop", "close-shared", "close-qbit"]
+    assert events == ["start", "stop", "close-shared", "close-task", "close-qbit"]
 
 
 def at(ts):
@@ -126,7 +130,7 @@ def test_summary_counts_attention_order_and_since():
     now = 10_000
     cards = {i: card(i, i.upper(), "up", updated=at(now)) for _, ids in layout.TABS["dashboard"] for i in ids}
     cards["falco"] = card("falco", "Falco", "degraded", reason="22 critical in 24h", updated=at(now))
-    cards["udm"] = card("udm", "UDM", "down", reason="WAN down", updated=at(now))
+    cards["udm"] = card("udm", "Router", "down", reason="WAN down", updated=at(now))
     cards["sonarr"] = card("sonarr", "Sonarr", "up", interval=60, updated=at(now - 600))  # 600s > 3*60 -> stale
     s = summarize(cards, since={"falco": "2026-10-03T17:02:00Z"}, now=now)
     assert s["counts"]["down"] == 1 and s["counts"]["degraded"] == 1 and s["counts"]["stale"] == 1
@@ -226,3 +230,70 @@ def test_gate_empty_secret_denies_all_but_health():
     c = TestClient(create_app(gate=""))
     assert c.get("/api/health").status_code == 200
     assert c.get("/api/tab/dashboard", headers={"X-Area52-Gate": ""}).status_code == 403
+
+
+def topology_cards(age=0):
+    now = datetime.now(timezone.utc).timestamp() - age
+    table = {"columns": ["Name", "State", "Uptime", "CPU", "Mem"],
+             "rows": [["caddy", "running", "3 days", "0.1%", "20M"], ["gluetun", "healthy", "3 days", "0.2%", "30M"]]}
+    return {"topology": card("topology", "Topology", "up", interval=60, updated=at(now), topology={"ports": [{"port": 1}]}),
+            "containers": card("containers", "Containers", "up", interval=60, updated=at(now), table=table)}
+
+
+def test_topology_endpoint_shape():
+    cards = topology_cards()
+    body = TestClient(create_app(source=lambda: cards)).get("/api/topology").json()
+    assert body == {"status": "up", "reason": "", "updated": cards["topology"]["updated"], "interval": 60,
+                    "topology": {"ports": [{"port": 1}]}, "containers": {"caddy": "running", "gluetun": "healthy"}}
+
+
+def test_topology_before_first_poll():
+    r = TestClient(create_app(source=dict)).get("/api/topology")
+    body = r.json()
+    assert (r.status_code, body["status"], body["topology"], body["containers"]) == (200, "unknown", None, {})
+
+
+def test_stale_containers_are_not_reported():
+    cards = topology_cards(age=3600)
+    body = TestClient(create_app(source=lambda: cards)).get("/api/topology").json()
+    assert body["containers"] == {}
+    assert (body["status"], body["reason"]) == ("stale", "no update for 60 min")
+    assert body["topology"]["ports"]  # last map still served, the page greys it
+
+
+@pytest.mark.parametrize("table", [None, {"rows": None}, {"rows": [["lonely"], [], None, ["caddy", "running"]]}])
+def test_odd_container_table_is_no_500(table):
+    cards = topology_cards()
+    cards["containers"]["table"] = table
+    r = TestClient(create_app(source=lambda: cards)).get("/api/topology")
+    assert r.status_code == 200 and r.json()["containers"] in ({}, {"caddy": "running"})
+
+
+def test_down_topology_keeps_last_map_and_down_containers_are_not_reported():
+    cards = {i: {**c, "status": "down", "reason": "timeout"} for i, c in topology_cards().items()}
+    body = TestClient(create_app(source=lambda: cards)).get("/api/topology").json()
+    assert (body["status"], body["reason"], body["containers"]) == ("down", "timeout", {})
+    assert body["topology"]["ports"]
+
+
+def test_new_endpoints_need_the_gate():
+    c = TestClient(create_app(gate="s"))
+    assert [c.get(p).status_code for p in ("/api/topology", "/api/history")] == [403, 403]
+
+
+def test_history_endpoint_is_7_days_and_cached(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(history, "read_card_events", lambda p, days, now: calls.append((days, now)) or {"udm": []})
+    c = TestClient(create_app(source=dict, history_path=tmp_path / "h.db"))
+    body = c.get("/api/history").json()
+    assert body["cards"] == {"udm": []} and body["to"] - body["from"] == 7 * 86400
+    assert c.get("/api/history").json() == body and calls == [(7, body["to"])]
+
+
+def test_history_endpoint_without_db():
+    body = TestClient(create_app(source=dict)).get("/api/history").json()
+    assert body["cards"] == {} and body["to"] - body["from"] == 7 * 86400
+
+
+def test_dashboard_counts_32_cards():
+    assert sum(summarize({}, now=0)["counts"].values()) == 32

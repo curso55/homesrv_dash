@@ -230,8 +230,8 @@ def test_images_card_buckets_and_oldest():
 def test_operations_section_in_layout():
     from backend import layout
     secs = dict(layout.TABS["dashboard"])
-    assert "tunnel_isolation" in secs["SECURITY"]
-    assert secs["OPERATIONS"][:1] == ["jobs"] and "images" in secs["OPERATIONS"]
+    assert "tunnel_isolation" in secs["Security"]
+    assert secs["Operations"][:1] == ["jobs"] and "images" in secs["Operations"]
 
 
 def test_images_survives_vanished_image(monkeypatch):

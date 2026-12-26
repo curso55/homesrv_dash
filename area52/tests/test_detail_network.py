@@ -22,6 +22,7 @@ def test_unifi_clients(monkeypatch):
     monkeypatch.setattr(unifi, "_client", mock_client(routes))
     monkeypatch.setattr(unifi, "_gate", LoginGate(cooldown=1800))
     monkeypatch.setattr(unifi, "_logged_in", False)
+    monkeypatch.setattr(unifi, "_slow_cache", {})
     c = by_id(run(unifi.fetch(None, {"UNIFI_USER": "u", "UNIFI_PASS": "p"})))["unifi_clients"]
     assert c["table"]["columns"] == ["Name", "IP", "Link", "Down", "Up"]
     assert c["table"]["rows"][0] == ["homesrv", "192.0.2.245", "wired", "31.2 GB", "1.0 MB"]

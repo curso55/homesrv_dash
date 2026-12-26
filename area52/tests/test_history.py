@@ -102,13 +102,13 @@ def ev(ts, title="Falco", to="degraded", kind="security"):
 def test_events_roundtrip_newest_first_and_kind_filter(tmp_path):
     path = tmp_path / "h.db"
     con = history.connect(path)
-    history.record_events(con, [ev(100), ev(200, "UDM", "down", "change"), ev(300)], now=400)
+    history.record_events(con, [ev(100), ev(200, "Router", "down", "change"), ev(300)], now=400)
     con.close()
     got = history.read_events(path, now=400)
     assert [e["ts"] for e in got] == [300, 200, 100]
     assert got[0] == {"ts": 300, "title": "Falco", "from": "up", "to": "degraded", "reason": "22 critical", "kind": "security"}
     assert [e["ts"] for e in history.read_events(path, limit=1, now=400)] == [300]
-    assert [e["title"] for e in history.read_events(path, kind="change", now=400)] == ["UDM"]
+    assert [e["title"] for e in history.read_events(path, kind="change", now=400)] == ["Router"]
 
 
 def test_events_retention(tmp_path):
@@ -176,3 +176,33 @@ def test_read_events_hides_rows_past_retention(tmp_path):
     con.close()
     assert [e["ts"] for e in history.read_events(path, now=200)] == [200, 100]
     assert history.read_events(path, now=150 + history.RETENTION_S) == [{"ts": 200, "title": "Falco", "from": "up", "to": "degraded", "reason": "22 critical", "kind": "security"}]
+
+
+def test_read_card_events_window_order_and_kind(tmp_path):
+    path, now = tmp_path / "h.db", 10 * 86400
+
+    def row(ts, frm, to, reason="", card_id="udm", kind="change"):
+        return {"ts": ts, "card_id": card_id, "title": card_id, "from": frm, "to": to, "reason": reason, "kind": kind}
+
+    con = history.connect(path)
+    history.record_events(con, [row(now - 30, "down", "up"), row(now - 90, "up", "down", "timeout"),
+                                row(now - 8 * 86400, "up", "down", card_id="old"),
+                                row(now - 10, "", "new", card_id="unifi_clients", kind="client")], now=now)
+    con.close()
+    assert history.read_card_events(path, now=now) == {
+        "udm": [{"ts": now - 90, "from": "up", "to": "down", "reason": "timeout"},
+                {"ts": now - 30, "from": "down", "to": "up", "reason": ""}]}
+
+
+def test_read_card_events_without_db(tmp_path):
+    assert history.read_card_events("/nonexistent/x.db") == {}
+    sqlite3.connect(tmp_path / "empty.db").close()  # fresh DB: no events table yet
+    assert history.read_card_events(tmp_path / "empty.db") == {}
+
+
+def test_card_events_later_than_now_are_ignored(tmp_path):
+    con = history.connect(tmp_path / "h.db")
+    change = {"card_id": "udm", "title": "Router", "from": "up", "to": "down", "reason": "", "kind": "change"}
+    history.record_events(con, [{**change, "ts": 900}, {**change, "ts": 1001}], now=1000)
+    con.close()
+    assert [e["ts"] for e in history.read_card_events(tmp_path / "h.db", now=1000)["udm"]] == [900]

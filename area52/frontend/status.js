@@ -1,7 +1,7 @@
 // Pure display logic. No DOM here, so node --test can cover it.
-export const TAB_NAMES = ["dashboard", "network", "homelab", "media", "ai"];
+export const TAB_NAMES = ["dashboard", "network", "homelab", "media"];
+export const TAB_TITLES = { dashboard: "Overview", network: "Network", homelab: "Server", media: "Media" };
 
-export const KIOSK_TABS = ["dashboard", "network", "homelab", "media"]; // AI skipped: its login prompt would block the screen
 const KIOSK_PERIOD_MS = 30000;
 const KIOSK_PAUSE_MS = 120000;
 
@@ -10,7 +10,7 @@ export function isKiosk(search) {
 }
 
 export function kioskNext(tab) {
-  return KIOSK_TABS[(KIOSK_TABS.indexOf(tab) + 1) % KIOSK_TABS.length];
+  return TAB_NAMES[(TAB_NAMES.indexOf(tab) + 1) % TAB_NAMES.length];
 }
 
 export function kioskRemainingMs(lastSwitchMs, lastInputMs, nowMs) {
@@ -18,6 +18,11 @@ export function kioskRemainingMs(lastSwitchMs, lastInputMs, nowMs) {
   const pauseEnd = lastInputMs > 0 ? lastInputMs + KIOSK_PAUSE_MS : 0;
   const nextTime = Math.max(nextSwitch, pauseEnd);
   return Math.max(0, nextTime - nowMs);
+}
+
+// The Overview is taller than a screen: show its top half first, then the server panel.
+export function kioskStep(elapsedMs) {
+  return elapsedMs < KIOSK_PERIOD_MS / 2 ? "top" : "server";
 }
 
 export function resolveTab(hash) {
@@ -84,7 +89,7 @@ export function bannerText(failures, forbidden) {
 }
 
 const MARKS = {
-  up: ["●", "UP"], degraded: ["▲", "DEGRADED"], stale: ["▲", "STALE"], down: ["■", "DOWN"], unknown: ["○", "UNKNOWN"],
+  up: ["●", "Up"], degraded: ["▲", "Degraded"], stale: ["▲", "Stale"], down: ["■", "Down"], unknown: ["○", "Unknown"],
 };
 
 export function statusMark(status) {
@@ -97,11 +102,21 @@ function counts(summary) {
   return { down: c.down || 0, degraded: (c.degraded || 0) + (c.stale || 0) };
 }
 
-export function pillState(summary) {
+export function statusText(summary) {
+  if (!summary) return "";
   const { down, degraded } = counts(summary);
-  if (down) return { tone: "bad", text: `■ ${down} DOWN` };
-  if (degraded) return { tone: "warn", text: `▲ ${degraded} DEGRADED` };
-  return { tone: "good", text: "ALL SYSTEMS NOMINAL" };
+  const problems = down + degraded;
+  const { up = 0, unknown = 0 } = summary.counts;
+  if (!problems && !unknown) return `All ${up} up`;
+  return [problems && `${problems} problem${problems === 1 ? "" : "s"}`, `${up} up`, unknown && `${unknown} unknown`]
+    .filter(Boolean).join(", ");
+}
+
+export function statusTone(summary) {
+  const { down, degraded } = counts(summary);
+  if (down) return "down";
+  if (degraded) return "degraded";
+  return summary?.counts?.unknown ? "unknown" : "up";
 }
 
 export function attentionTotal(summary) {
@@ -122,7 +137,7 @@ export function faviconFor(summary) {
 export function dataAge(lastOkMs, nowMs) {
   if (lastOkMs === null || lastOkMs === undefined) return { text: "no data", warn: true };
   const s = Math.max(0, Math.round((nowMs - lastOkMs) / 1000));
-  return { text: `data ${s}s old`, warn: s > 30 };
+  return { text: `Data ${s}s old`, warn: s > 30 };
 }
 
 export function durationText(sec) {
@@ -176,11 +191,11 @@ const dayKey = (x) => `${x.getFullYear()}-${x.getMonth()}-${x.getDate()}`;
 
 export function dayLabel(tsSec, nowMs) {
   const d = new Date(tsSec * 1000), n = new Date(nowMs);
-  if (dayKey(d) === dayKey(n)) return "TODAY";
+  if (dayKey(d) === dayKey(n)) return "Today";
   const y = new Date(n);
   y.setDate(n.getDate() - 1);
-  if (dayKey(d) === dayKey(y)) return "YESTERDAY";
-  return d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" }).toUpperCase();
+  if (dayKey(d) === dayKey(y)) return "Yesterday";
+  return d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
 }
 
 export function groupEvents(events, nowMs) {
@@ -199,31 +214,22 @@ export function eventTone(to) {
 
 export function keyToTab(key, mods = {}) {
   if (mods.ctrlKey || mods.metaKey || mods.altKey || mods.editable || key.length !== 1) return null;
-  const i = "12345".indexOf(key);
+  const i = "1234".indexOf(key);
   return i >= 0 ? TAB_NAMES[i] : null;
 }
 
-export const VITALS = [
-  { group: "HOST" },
-  { label: "CPU", card: "homesrv", key: "cpu_pct", unit: "%" },
-  { label: "RAM", card: "homesrv", key: "ram_pct", unit: "%" },
-  { label: "GPU", card: "homesrv", key: "gpu_pct", unit: "%" },
-  { label: "CPU temp", card: "homesrv", key: "cpu_temp", unit: "°C" },
-  { label: "GPU temp", card: "homesrv", key: "gpu_temp", unit: "°C" },
-  { label: "Load", card: "homesrv", key: "load1", unit: "" },
-  { label: "Swap", card: "homesrv", key: "swap_pct", unit: "%" },
-  { label: "Disk", card: "backups", key: "disk_pct", unit: "%" },
-  { group: "NETWORK" },
-  { label: "WAN ↓", card: "udm", key: "wan_rx_bps", unit: "Mb/s", scale: 8 / 1e6 },
-  { label: "WAN ↑", card: "udm", key: "wan_tx_bps", unit: "Mb/s", scale: 8 / 1e6 },
-  { label: "DNS 24h", card: "pihole", key: "dns_queries", unit: "" },
-  { label: "Blocked", card: "pihole", key: "blocked_pct", unit: "%" },
-  { label: "Clients", card: "udm", key: "clients", unit: "" },
-];
+// Text in place of the 7-day bar while there is no answer to draw; null once there is one.
+export function historyNote(history, failed) {
+  if (history) return null;
+  return failed ? "Could not load history" : "Loading history";
+}
 
-export function vitalValue(v, cardsById) {
-  const c = cardsById[v.card];
-  if (c?.status !== "up" && c?.status !== "degraded") return null;
-  const m = c.metrics?.[v.key];
-  return isNum(m) ? m * (v.scale || 1) : null;
+// Local midnights inside the from..to window (seconds), as percentages, for the labels under a history bar.
+export function dayTicks(from, to) {
+  const out = [];
+  const d = new Date(from * 1000);
+  for (d.setHours(24, 0, 0, 0); d / 1000 < to; d.setDate(d.getDate() + 1)) {
+    out.push({ left: ((d / 1000 - from) * 100) / (to - from), label: d.toLocaleDateString("en-US", { weekday: "short" }) });
+  }
+  return out;
 }

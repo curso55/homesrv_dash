@@ -14,8 +14,8 @@ DEFAULT_TIMEOUT = 8
 RECHECK_S = 30  # a working card's first failed poll is confirmed this soon before it goes down
 
 
-# Cards in any SECURITY section, plus the IDS summary and the tunnel isolation check (v2 spec §5.1).
-SECURITY_IDS = frozenset({i for secs in layout.TABS.values() for label, ids in secs if label == "SECURITY" for i in ids}
+# Cards in any Security section, plus the IDS summary and the tunnel isolation check (v2 spec §5.1).
+SECURITY_IDS = frozenset({i for secs in layout.TABS.values() for label, ids in secs if label == "Security" for i in ids}
                          | {"ips", "ids", "falco", "tunnel_isolation"})
 
 

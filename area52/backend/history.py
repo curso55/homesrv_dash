@@ -70,6 +70,27 @@ def read_events(path, limit=100, kind=None, now=None):
     return [{"ts": r[0], "title": r[1], "from": r[2], "to": r[3], "reason": r[4], "kind": r[5]} for r in rows]
 
 
+def read_card_events(path, days=7, now=None):
+    """Status changes per card, oldest first. Client events are left out (they carry device names)."""
+    now = int(now if now is not None else time.time())
+    try:
+        con = connect_ro(path)
+    except sqlite3.Error:
+        return {}
+    try:
+        rows = con.execute("SELECT card_id, ts, from_status, to_status, reason FROM events"
+                           " WHERE ts >= ? AND ts <= ? AND kind != 'client' ORDER BY ts, rowid",
+                           (now - days * 86400, now)).fetchall()
+    except sqlite3.Error:  # fresh DB: no events table yet
+        return {}
+    finally:
+        con.close()
+    out = {}
+    for cid, ts, frm, to, reason in rows:
+        out.setdefault(cid, []).append({"ts": ts, "from": frm, "to": to, "reason": reason})
+    return out
+
+
 def note_clients(con, macs, now=None):
     now = int(now if now is not None else time.time())
     seeded = con.execute("SELECT 1 FROM clients_seen LIMIT 1").fetchone() is not None

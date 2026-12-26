@@ -52,7 +52,7 @@ kbd { font: 12px var(--mono); color: var(--dim); margin-left: 6px; }
 .mark-up { color: var(--grn); }
 .mark-degraded, .mark-stale { color: var(--warn); }
 .mark-down { color: var(--bad); }
-.mark-unknown { color: var(--dim); }
+.mark-unknown, .mark-off { color: var(--dim); }
 .tone-neutral { color: var(--ink); }
 .tone-info { color: var(--blue); }
 .tone-good { color: var(--grn); }
@@ -99,7 +99,7 @@ button.al:hover { background: var(--q); }
 .mark { font-size: 12.5px; white-space: nowrap; }
 .reason { color: var(--warn); font-size: 12.5px; overflow-wrap: anywhere; }
 .card[data-status="down"] .reason { color: var(--bad); }
-.card[data-status="unknown"] .reason { color: var(--dim); }
+.card:is([data-status="unknown"], [data-status="off"]) .reason { color: var(--dim); }
 .ic { width: 22px; height: 22px; flex: none; object-fit: contain; }
 .lt { display: grid; place-items: center; border-radius: 6px; background: var(--line); font-size: 12px; font-weight: 600; }
 .stats { display: flex; flex-wrap: wrap; gap: 8px 24px; }

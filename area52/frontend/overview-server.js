@@ -8,7 +8,7 @@ function containerDialog(ctx, service, state) {
   const found = ctx.containers[service.container];
   ctx.open({ title: service.title, link: service.link, cards: [madeCard(ctx, `container-${service.container}`, service.title, {
     status: state.status, reason: state.reason,
-    stats: [{ label: "Container", value: found ?? "not listed" }, ...(service.note ? [{ label: "What it does", value: service.note }] : [])],
+    stats: [{ label: "Container", value: found ?? (state.status === "off" ? "off" : "not listed") }, ...(service.note ? [{ label: "What it does", value: service.note }] : [])],
   })] });
 }
 

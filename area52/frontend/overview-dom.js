@@ -4,7 +4,7 @@ import { statusMark } from "./status.js";
 import { worstState } from "./map.js";
 
 export const SVG_NS = "http://www.w3.org/2000/svg";
-export const TONE = { down: "bad", degraded: "warn", stale: "warn", unknown: "unk" };
+export const TONE = { down: "bad", degraded: "warn", stale: "warn", unknown: "unk", off: "unk" };
 export const EDGE = { bad: "--bad", warn: "--warn" }; // panel borders: unknown keeps the normal colour
 export const keys = new WeakMap(); // region or wire -> what it was built from
 

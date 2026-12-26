@@ -230,6 +230,11 @@ test("a service shows the worst of all its cards, else its container's state", (
   assert.deepEqual(get({ container: "c" }, { c: "unhealthy" }), { status: "degraded", reason: "container unhealthy" });
   assert.deepEqual(get({ container: "c" }, { c: "exited" }), { status: "down", reason: "container exited" });
   assert.deepEqual(get({ container: "c" }), { status: "unknown", reason: "container not listed" });
+  const lazy = { container: "c", on_demand: true };
+  assert.deepEqual(get(lazy, { other: "running" }), { status: "off", reason: "started by hand when needed" });
+  assert.equal(get(lazy).status, "unknown"); // no container list at all
+  assert.equal(get(lazy, { c: "running" }).status, "up");
+  assert.equal(get(lazy, { c: "unhealthy" }).status, "degraded");
 });
 
 test("validLab refuses entries that would break the map or search", () => {

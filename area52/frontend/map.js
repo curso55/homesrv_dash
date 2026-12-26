@@ -218,7 +218,11 @@ export function worstState(ids, cards, nowMs) {
 export function serviceState(service, cards, containers, nowMs) {
   if (service.cards?.length) return worstState(service.cards, cards, nowMs);
   const found = containers?.[service.container];
-  if (found === undefined) return { status: "unknown", reason: "container not listed" };
+  if (found === undefined) {
+    // Only a container list that has something in it can say that this one is off.
+    return service.on_demand && Object.keys(containers ?? {}).length
+      ? { status: "off", reason: "started by hand when needed" } : { status: "unknown", reason: "container not listed" };
+  }
   if (found === "running" || found === "healthy") return { status: "up", reason: "" };
   return { status: found === "unhealthy" ? "degraded" : "down", reason: `container ${found}` };
 }

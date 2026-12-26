@@ -90,6 +90,7 @@ export function bannerText(failures, forbidden) {
 
 const MARKS = {
   up: ["●", "Up"], degraded: ["▲", "Degraded"], stale: ["▲", "Stale"], down: ["■", "Down"], unknown: ["○", "Unknown"],
+  off: ["○", "Off"], // on purpose: not a problem and not counted
 };
 
 export function statusMark(status) {

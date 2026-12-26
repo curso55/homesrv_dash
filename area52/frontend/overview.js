@@ -47,14 +47,14 @@ function openRows(forwards, facts) {
 
 function legend() {
   const line = (color, width, dash) => {
-    const p = sv("path", { d: "M0 5H58", "stroke-width": width, "stroke-dasharray": dash || "none" });
+    const p = sv("path", { d: `M2 ${width % 2 ? 4.5 : 5}H56`, "stroke-width": width, "stroke-dasharray": dash || "none" });
     p.style.setProperty("stroke", color);
     return sv("svg", { viewBox: "0 0 58 10", "aria-hidden": "true" }, p);
   };
   const rows = [
-    [line("var(--blue)", 6), "cable, 2.5 Gb/s"], [line("var(--blue)", 3), "cable, 1 Gb/s"],
-    [line("var(--vio)", 2, "2 5"), "Wi-Fi 5 GHz"], [line("var(--grn)", 2, "2 5"), "Wi-Fi 2.4 GHz"],
-    [line("var(--org)", 3), "internet"], [line("var(--mute)", 1.5, "5 5"), "over the internet, not a cable"],
+    [line("var(--blue)", 7), "cable, 2.5 Gb/s"], [line("var(--blue)", 4), "cable, 1 Gb/s"],
+    [line("var(--vio)", 3, "0 7"), "Wi-Fi 5 GHz"], [line("var(--grn)", 3, "0 7"), "Wi-Fi 2.4 GHz"],
+    [line("var(--org)", 4), "internet"], [line("var(--mute)", 2, "4 6"), "over the internet, not a cable"],
     [text("span", "s", "moving"), "dots move faster with more traffic"],
   ];
   return node("div", "box", text("h2", "", "Legend"),
@@ -145,9 +145,9 @@ function routerPanel(ctx, t, boxes, serverPort) {
   const ident = node("div", "", icon("unifi.png", "Router"), text("div", "m d", ctx.lab.router?.ip ?? ""));
   const f = fold("router", "Router", t.router.model, !t.wan.up ? "--bad" : EDGE[udm?.tone] ?? "--org",
     () => openCards(ctx, "Router", ["udm", "ips", "ids", "wireguard"]),
+    udm ? text("p", `note ${udm.tone}`, udm.text) : null, // above the ports and beside the internet cable
     node("div", "rt", routerTiles(ctx, t, ctx.lab.open?.find((o) => o.title === "WireGuard")), ident,
-      portRow(t, boxes, serverPort, ctx.lab.server.title)),
-    udm ? text("p", `note ${udm.tone}`, udm.text) : null);
+      portRow(t, boxes, serverPort, ctx.lab.server.title)));
   f.dataset.anchor = "router";
   return f;
 }
@@ -212,7 +212,7 @@ function deviceBox(ctx, t, box) {
   // What drawWires needs to run this device's cable.
   const rate = port && box.state !== "off" && port.bps >= 1000 ? rateText(port.bps) : "";
   Object.assign(f.dataset, box.band
-    ? { from: `wifi-${box.band}`, color: BAND_COLOR[box.band], width: 2.5, dash: "2 7", flow: flowSeconds(box.bps) ?? "" }
+    ? { from: `wifi-${box.band}`, color: BAND_COLOR[box.band], width: 3, dash: "dots", flow: flowSeconds(box.bps) ?? "" }
     : box.port === null ? { from: "gap", color: "--blue", width: 2.5 }
       : box.state === "off" ? { from: box.key, color: "--off", width: 3, dash: "3 8", label: "no link" }
         : { from: box.key, color: box.state === "unknown" ? "--mute" : "--blue",

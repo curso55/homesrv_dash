@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   cableWidth, flowSeconds, orthPath, assignLanes, deviceBoxes, segments, mergeEvents, searchItems,
   validLab, fallbackLab, serviceState, rateText, speedText, netAddr, shortIp, agoText, factText,
-  worstState, forwardText, oldNoteText, uptimeText, signalText, lastSeenText, noDataText, searchExtras, dashOffset,
+  worstState, forwardText, oldNoteText, uptimeText, signalText, lastSeenText, noDataText, searchExtras, dashOffset, snapLine, snapWidth, besideTab,
   unseenChange,
 } from "../frontend/map.js";
 
@@ -339,6 +339,29 @@ test("search adds the services no card is named after, once each", () => {
   assert.deepEqual(got.map((i) => [i.title, Boolean(i.service), i.link]), [["Caddy", true, undefined],
     ["Unbound", true, undefined], ["iVentoy", true, undefined], ["Claude", false, "https://claude.ai"]]);
   assert.deepEqual(searchExtras(null, []), []);
+});
+
+test("snapped lines have both edges on whole device pixels,", () => {
+  for (const dpr of [1, 1.1, 1.25, 1.5, 2]) for (const width of [1, 1.6, 2.5, 3, 4, 7, 9]) {
+    const w = snapWidth(width, dpr), c = snapLine(203.203125, width, dpr);
+    for (const edge of [c - w / 2, c + w / 2]) {
+      const px = edge * dpr;
+      assert.ok(Math.abs(px - Math.round(px)) < 1e-6, `${dpr} ${width}: ${px}`);
+    }
+    assert.ok(Math.abs(c - 203.203125) <= 0.5 / dpr + 1e-9);
+  }
+  assert.equal(snapWidth(0.2, 1), 1);
+});
+
+test("dot offset on a dotted line hops from dot to dot", () => {
+  assert.deepEqual([0, 400, 500, 1100, 1999].map((ms) => dashOffset(ms, 2, 7)), [0, 0, -7, -14, -21]);
+});
+
+test("a cable never ends in the rounded corner of a panel's tab", () => {
+  assert.equal(besideTab(300, 256, 400), 300); // clear of the tab
+  assert.equal(besideTab(237, 256, 400), 264); // moves past it
+  assert.equal(besideTab(406, 428, 417), 402); // no room beside it: onto the tab's flat top
+  assert.equal(besideTab(150, 256, 400), 150); // already on the flat top
 });
 
 test("dot offset: one 26 px period per flow time", () => {

@@ -486,6 +486,7 @@ document.querySelector("main").addEventListener("click", (e) => {
 
 // Wires follow the layout: a new width, late fonts or a font size change.
 new ResizeObserver(() => drawWires($("map"))).observe($("map"));
+addEventListener("resize", () => drawWires($("map"))); // zooming moves the pixel grid even if the map keeps its size
 document.fonts.ready.then(() => drawWires($("map")));
 
 window.addEventListener("hashchange", () => setTab(resolveTab(location.hash)));

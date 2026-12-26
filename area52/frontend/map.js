@@ -14,6 +14,19 @@ export function flowSeconds(bps) {
   return Math.round(Math.min(5, Math.max(0.8, 5 - 0.9 * Math.log10(bps / 1e4))) * 10) / 10;
 }
 
+// A line is sharp when both its edges fall on whole device pixels. The drawing itself starts on one.
+export const snapWidth = (width, dpr) => Math.max(1, Math.round(width * dpr)) / dpr;
+export function snapLine(at, width, dpr) {
+  const half = snapWidth(width, dpr) * dpr / 2;
+  return (Math.round(at * dpr - half) + half) / dpr;
+}
+
+// x for a cable's end on a panel whose tab ends at tabRight: beside the tab if there is room, else on its flat top.
+export function besideTab(x, tabRight, maxX) {
+  if (x >= tabRight + 6 || x <= tabRight - 24) return x;
+  return tabRight + 8 <= maxX ? tabRight + 8 : tabRight - 26;
+}
+
 export function orthPath(a, b, laneY, radius = 9) {
   if (a.x === b.x) return `M${a.x} ${a.y}V${b.y}`;
   const dx = Math.sign(b.x - a.x), d1 = Math.sign(laneY - a.y), d2 = Math.sign(b.y - laneY);
@@ -276,4 +289,8 @@ export function noDataText(topology) {
 }
 
 // stroke-dashoffset of a cable's dots: one dash period (1 + 25 px) every `seconds`.
-export const dashOffset = (nowMs, seconds) => 0 - 26 * ((nowMs / 1000 / seconds) % 1);
+// hop: px between the dots of a dotted line; every fourth is lit, and the light hops from dot to dot.
+export function dashOffset(nowMs, seconds, hop = 0) {
+  const px = (hop ? 4 * hop : 26) * ((nowMs / 1000 / seconds) % 1);
+  return 0 - (hop ? Math.floor(px / hop) * hop : px);
+}

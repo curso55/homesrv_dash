@@ -312,6 +312,37 @@ button.al:hover { background: var(--q); }
   .pipe { flex-direction: column; align-items: stretch; }
   .pipe .ic { display: block; }
 }
+/* the Jeeves tab */
+.jv { flex: 1 1 100%; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 18px; }
+.jm > div + div .fold { margin-top: 46px; }
+.js { display: flex; flex-direction: column; gap: 14px; margin-top: 28px; }
+.jh { display: grid; grid-template-columns: minmax(200px, 1fr) 3fr; gap: 14px; align-items: end; margin-bottom: 14px; }
+.jh p { margin: 0; overflow-wrap: anywhere; }
+.jo { font-size: 22px; font-weight: 600; }
+.jv .nw { --c: var(--dim); }
+.jv .nw.teal { --c: var(--teal); }
+.jv .nw.bad { --c: var(--bad); }
+.jv div.hw:hover { background: var(--q); } /* not a button here */
+.jl { margin: 12px 0 0; }
+.jd { grid-column: 1 / -1; }
+.jd summary { cursor: pointer; font-weight: 600; }
+.jr { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 14px 26px; margin-top: 12px; }
+.jr li { padding: 3px 0; }
+.tk { display: grid; grid-template-columns: 14px 120px minmax(0, 1fr) auto; gap: 10px; align-items: baseline; padding: 6px 0;
+      border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.tk:last-child { border-bottom: 0; }
+.jm ul + .lab { margin-top: 14px; }
+.tw .s { margin-left: 6px; }
+@media (max-width: 1179px) {
+  .jv { grid-template-columns: minmax(0, 1fr); }
+  .js { margin-top: 0; }
+}
+@media (max-width: 700px) {
+  .jh { grid-template-columns: minmax(0, 1fr); }
+  .tk { grid-template-columns: 14px minmax(0, 1fr) auto; gap: 2px 10px; }
+  .tw { grid-column: 2 / -1; grid-row: 2; }
+  .tw .s { display: block; margin: 0; }
+}
 /* event log */
 #events { margin-top: 18px; }
 #events summary { cursor: pointer; font-weight: 600; }

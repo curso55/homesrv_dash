@@ -187,8 +187,38 @@ def images():
     return {"containers": [{"name": n, "image": i, "created": created[i]} for n, i in pairs]}
 
 
+JEEVES = "/opt/jeeves"
+JEEVES_UNITS = ["checker", "watch", "updates", "state-backup"]
+
+
+def parse_versions(text):
+    """`v2.4<TAB>date of the tagged commit<TAB>message` lines, newest version first."""
+    out = []
+    for line in text.splitlines():
+        name, tagged, what = line.split("\t", 2)
+        if tagged:  # an annotated tag: its message was written for this page, a plain tag would show a commit's
+            out.append({"number": name.removeprefix("v"), "date": int(tagged), "what": what})
+    return out[:2]
+
+
+def jeeves():
+    # Version numbers are git tags (v2.4) in Jeeves's repo; what each added is the tag's message. Read-only.
+    fmt = "%(refname:short)%09%(*committerdate:unix)%09%(contents:subject)"
+    tags = run("git", "-C", JEEVES, "for-each-ref", "--sort=-v:refname", f"--format={fmt}", "refs/tags/v[0-9]*")
+    versions = parse_versions(tags)
+    since = f"v{versions[0]['number']}..HEAD" if versions else "HEAD"
+    routines = {}
+    for u in JEEVES_UNITS:
+        svc = parse_service(run("systemctl", "show", f"jeeves-{u}.service", "-p", "Result", "-p", "ExecMainStartTimestamp",
+                                "-p", "ExecMainExitTimestamp", "--timestamp=unix"))
+        on = run("systemctl", "show", f"jeeves-{u}.timer", "-p", "ActiveState", "--value").strip() == "active"
+        routines[u] = {"last": svc["started"], "ok": svc["result"] == "success", "on": on}
+    return {"versions": versions, "changes": int(run("git", "-C", JEEVES, "rev-list", "--count", "--first-parent", since)),
+            "changed": int(run("git", "-C", JEEVES, "log", "-1", "--format=%ct")), "routines": routines}
+
+
 SECTIONS = {"falco": falco, "dnssec": dnssec, "gpu": gpu, "backups": backups, "backup_history": backup_history,
-            "jobs": jobs, "tunnel_isolation": tunnel_isolation, "images": images}
+            "jobs": jobs, "tunnel_isolation": tunnel_isolation, "images": images, "jeeves": jeeves}
 
 
 def write(name, data):

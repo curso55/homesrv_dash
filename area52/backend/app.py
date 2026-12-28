@@ -55,16 +55,16 @@ def summarize(cards_by_id, since=None, now=None):
     since = since or {}
     counts = dict.fromkeys(("up", "degraded", "stale", "down", "unknown"), 0)
     attention = []
-    for i in _ids("dashboard"):
+    for tab, i in [*(("dashboard", i) for i in _ids("dashboard")), ("jeeves", "jeeves")]:  # he guards the rest: down is news
         c = _get(cards_by_id, i)
         status, reason = effective(c, now)
         counts[status] += 1
         if status in ("down", "stale", "degraded"):
             attention.append({"id": i, "title": c["title"], "status": status, "reason": reason,
-                              "since": None if status == "stale" else since.get(i), "tab": "dashboard"})
+                              "since": None if status == "stale" else since.get(i), "tab": tab})
     attention.sort(key=lambda a: ATTENTION_ORDER[a["status"]])
-    per_tab = {t: sum(1 for i in _ids(t) if effective(_get(cards_by_id, i), now)[0] in ("down", "stale", "degraded"))
-               for t in layout.TABS}
+    per_tab = {t: sum((effective(c, now)[0] in ("down", "stale", "degraded")) + c.get("badge", 0)
+                      for c in (_get(cards_by_id, i) for i in _ids(t))) for t in layout.TABS}
     return {"counts": counts, "per_tab": per_tab, "attention": attention}
 
 

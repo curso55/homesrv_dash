@@ -27,7 +27,7 @@ def test_missing_card_becomes_unknown_with_reason():
 
 
 def test_tabs_are_the_spec_tabs():
-    assert list(layout.TABS) == ["dashboard", "network", "homelab", "media"]
+    assert list(layout.TABS) == ["dashboard", "network", "homelab", "media", "jeeves"]
 
 
 def test_every_layout_id_has_a_live_source():
@@ -143,7 +143,7 @@ def test_summary_counts_attention_order_and_since():
 def test_summary_counts_each_dashboard_card_once():
     s = summarize({}, now=0)
     ids = {i for _, ids in layout.TABS["dashboard"] for i in ids}
-    assert sum(s["counts"].values()) == len(ids)
+    assert sum(s["counts"].values()) == len(ids) + 1  # and Jeeves, from his own tab
 
 
 def test_build_tab_has_summary_and_strips_client_macs():
@@ -295,5 +295,5 @@ def test_history_endpoint_without_db():
     assert body["cards"] == {} and body["to"] - body["from"] == 7 * 86400
 
 
-def test_dashboard_counts_32_cards():
-    assert sum(summarize({}, now=0)["counts"].values()) == 32
+def test_overview_counts_32_cards_and_jeeves():
+    assert sum(summarize({}, now=0)["counts"].values()) == 33

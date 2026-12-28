@@ -6,6 +6,7 @@ import {
 } from "./status.js";
 import { el, icon, isWide, paintSparks, updateSlot } from "./cards.js";
 import { segments, unseenChange, mergeEvents, searchItems, searchExtras, serviceState, validLab, fallbackLab } from "./map.js";
+import { renderJeeves } from "./jeeves.js";
 import { renderOverview, drawWires, openService } from "./overview.js";
 
 const POLL_MS = 10000;
@@ -78,6 +79,7 @@ function renderMap(data) {
 
 function render(data) {
   if (data.tab === "dashboard" && renderMap(data)) return resetPage();
+  if (data.tab === "jeeves") return renderJeeves($("sections"), data.sections[0].cards[0], Date.now());
   const now = Date.now();
   const shape = data.tab + data.sections.map((s) => s.label + s.cards.map((c) => c.id)).join("|");
   if (shape !== structure) {
@@ -116,7 +118,7 @@ function renderHeader() {
     const badge = a.querySelector(".badge");
     badge.hidden = n === 0;
     badge.textContent = String(n);
-    badge.title = `${n} card${n === 1 ? " needs" : "s need"} attention`;
+    badge.title = `${n} ${a.dataset.tab === "jeeves" ? "item" : "card"}${n === 1 ? " needs" : "s need"} attention`;
   }
   document.title = titleText(attentionTotal(s));
   if ($("favicon").getAttribute("href") !== faviconFor(s)) $("favicon").setAttribute("href", faviconFor(s));
@@ -218,6 +220,7 @@ $("dialog").addEventListener("close", () => {
 });
 
 async function openCard(id, tab) {
+  if (id === "jeeves") return void (location.hash = "#jeeves"); // he has a page, not a card
   if (!known.has(id)) await fetchTab(resolveTab(tab)).catch(() => {}); // no tab given: the Overview
   const card = known.get(id)?.card;
   if (card) openDialog({ title: card.title, cards: [card], link: card.link });
@@ -308,6 +311,7 @@ function resultRow(item) {
   row.addEventListener("click", () => {
     $("search").close();
     if (item.service) openFoundService(item.service);
+    else if (item.card?.jeeves) location.hash = "#jeeves";
     else if (!item.link) openDialog({ title: item.title, cards: [item.card], link: item.link }, searchReturnFocus);
   });
   const li = el("li");

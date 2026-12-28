@@ -28,4 +28,5 @@ TABS = {
         ("Requests", ["requests"]),
         ("Recently added", ["recently_added"]),
     ],
+    "jeeves": [("Jeeves", ["jeeves"])],
 }

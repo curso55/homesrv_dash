@@ -10,8 +10,8 @@ import {
 const NOW = Date.parse("2026-09-26T20:00:00Z");
 
 test("tabs match the spec", () => {
-  assert.deepEqual(TAB_NAMES, ["dashboard", "network", "homelab", "media"]);
-  assert.deepEqual(TAB_NAMES.map((t) => TAB_TITLES[t]), ["Overview", "Network", "Server", "Media"]);
+  assert.deepEqual(TAB_NAMES, ["dashboard", "network", "homelab", "media", "jeeves"]);
+  assert.deepEqual(TAB_NAMES.map((t) => TAB_TITLES[t]), ["Overview", "Network", "Server", "Media", "Jeeves"]);
 });
 
 test("resolveTab normalizes and falls back", () => {
@@ -178,7 +178,7 @@ test("events group by local day, newest first kept", () => {
 });
 
 test("keyToTab maps 1-4 and ignores modifiers/editable", () => {
-  assert.deepEqual(["1", "4", "5", ""].map((k) => keyToTab(k)), ["dashboard", "media", null, null]);
+  assert.deepEqual(["1", "4", "5", "6", ""].map((k) => keyToTab(k)), ["dashboard", "media", "jeeves", null, null]);
   assert.equal(keyToTab("2", { ctrlKey: true }), null);
   assert.equal(keyToTab("2", { editable: true }), null);
 });

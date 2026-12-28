@@ -1,4 +1,9 @@
 """Pi-hole v6: reuse one API session (FTL caps concurrent sessions); re-auth only on 401, through LoginGate."""
+import asyncio
+import math
+
+import httpx
+
 from ..cards import card, lan
 from ..fmt import pct
 from ._http import LoginFailed, LoginGate, need
@@ -10,6 +15,7 @@ CARDS = {"pihole": {"title": "Pi-hole", "icon": "pi-hole.png", "link": lan("dns"
          "pihole_clients": {"title": "Top clients", "icon": "pi-hole.png", "link": lan("dns")}}
 _gate = LoginGate(cooldown=900)
 _sid = None
+_login_lock = asyncio.Lock()
 
 
 async def _login(client, env):
@@ -24,28 +30,41 @@ async def _login(client, env):
     _sid = session["sid"]
 
 
-async def _get(client, env, path):
-    if _sid is None:
-        await _login(client, env)
-    r = await client.get(f"{BASE}{path}", headers={"X-FTL-SID": _sid})
+async def get(client, env, path):
+    """One reading with the shared session. Also used by the Pi-hole tab, so a login must not run twice at once."""
+    async with _login_lock:
+        if _sid is None:
+            await _login(client, env)
+        sid = _sid
+    r = await client.get(f"{BASE}{path}", headers={"X-FTL-SID": sid})
     if r.status_code == 401:
-        await _login(client, env)
-        r = await client.get(f"{BASE}{path}", headers={"X-FTL-SID": _sid})
+        async with _login_lock:
+            if _sid == sid:  # nobody else renewed it meanwhile
+                await _login(client, env)
+            sid = _sid
+        r = await client.get(f"{BASE}{path}", headers={"X-FTL-SID": sid})
         if r.status_code == 401:  # fresh login didn't fix it: don't relogin every poll (session-storm risk)
-            _gate.failed()
+            if _sid == sid:
+                _gate.failed()
     r.raise_for_status()
-    return r.json()
+    try:
+        return r.json()
+    except ValueError as exc:
+        raise httpx.DecodingError("not JSON", request=r.request) from exc
 
 
 async def fetch(client, env):
-    summary = await _get(client, env, "/stats/summary")
-    blocking = (await _get(client, env, "/dns/blocking"))["blocking"]
-    top = await _get(client, env, "/stats/top_domains?blocked=true&count=10")
-    clients = await _get(client, env, "/stats/top_clients?count=10")
+    summary = await get(client, env, "/stats/summary")
+    state = await get(client, env, "/dns/blocking")
+    blocking, timer = state["blocking"], state.get("timer")
+    top = await get(client, env, "/stats/top_domains?blocked=true&count=10")
+    clients = await get(client, env, "/stats/top_clients?count=10")
     q = summary["queries"]
     stats = [{"label": "Queries", "value": q["total"], "spark": "dns_queries", "delta": True},
              {"label": "Blocked", "value": pct(q["percent_blocked"]), "tone": "good", "spark": "blocked_pct"}]
     status, reason = ("up", "") if blocking == "enabled" else ("degraded", f"blocking {blocking}")
+    if status == "degraded" and timer:
+        reason = f"blocking paused, {math.ceil(timer / 60)} min left"
     blocked_card = card("pihole_blocked", status="up", interval=INTERVAL, **CARDS["pihole_blocked"],
                         table={"columns": ["Domain", "Hits"], "rows": [[d["domain"], d["count"]] for d in top["domains"]]})
     clients_card = card("pihole_clients", status="up", interval=INTERVAL, **CARDS["pihole_clients"],

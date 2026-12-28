@@ -27,7 +27,7 @@ def test_missing_card_becomes_unknown_with_reason():
 
 
 def test_tabs_are_the_spec_tabs():
-    assert list(layout.TABS) == ["dashboard", "network", "homelab", "media", "jeeves"]
+    assert list(layout.TABS) == ["dashboard", "network", "homelab", "media", "pihole", "jeeves"]
 
 
 def test_every_layout_id_has_a_live_source():

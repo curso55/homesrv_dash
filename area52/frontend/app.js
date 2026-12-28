@@ -7,6 +7,7 @@ import {
 import { el, icon, isWide, paintSparks, updateSlot } from "./cards.js";
 import { segments, unseenChange, mergeEvents, searchItems, searchExtras, serviceState, validLab, fallbackLab } from "./map.js";
 import { renderJeeves } from "./jeeves.js";
+import { renderPihole } from "./pihole.js";
 import { renderOverview, drawWires, openService } from "./overview.js";
 
 const POLL_MS = 10000;
@@ -80,6 +81,7 @@ function renderMap(data) {
 function render(data) {
   if (data.tab === "dashboard" && renderMap(data)) return resetPage();
   if (data.tab === "jeeves") return renderJeeves($("sections"), data.sections[0].cards[0], Date.now());
+  if (data.tab === "pihole") return renderPihole($("sections"), data);
   const now = Date.now();
   const shape = data.tab + data.sections.map((s) => s.label + s.cards.map((c) => c.id)).join("|");
   if (shape !== structure) {
@@ -220,7 +222,7 @@ $("dialog").addEventListener("close", () => {
 });
 
 async function openCard(id, tab) {
-  if (id === "jeeves") return void (location.hash = "#jeeves"); // he has a page, not a card
+  if (id === "jeeves" || id === "pihole") return void (location.hash = `#${id}`); // these have a page
   if (!known.has(id)) await fetchTab(resolveTab(tab)).catch(() => {}); // no tab given: the Overview
   const card = known.get(id)?.card;
   if (card) openDialog({ title: card.title, cards: [card], link: card.link });

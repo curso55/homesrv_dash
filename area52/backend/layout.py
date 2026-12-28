@@ -28,5 +28,6 @@ TABS = {
         ("Requests", ["requests"]),
         ("Recently added", ["recently_added"]),
     ],
+    "pihole": [("Pi-hole", ["pihole", "dnssec"])],
     "jeeves": [("Jeeves", ["jeeves"])],
 }

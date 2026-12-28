@@ -5,20 +5,22 @@ import http.cookiejar
 import logging
 import os
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
 import httpx
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Response
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import history, layout
+from . import history, layout, pihole_tab
 from .adapters import graphs
+from .adapters._http import LoginBackoff, LoginFailed, MissingConfig
 from .cards import card
-from .poller import Poller
+from .poller import Poller, describe
 
 FRONTEND = Path(__file__).resolve().parent.parent / "frontend"
 logging.getLogger("httpx").setLevel(logging.WARNING)  # INFO lines carry full URLs incl. apikey= params
@@ -76,7 +78,17 @@ def build_tab(name, cards_by_id, since=None):
     return {"tab": name, "sections": sections, "summary": summarize(cards_by_id, since)}
 
 
-def create_app(source=dict, poller=None, history_path=None, gate=None):
+@contextmanager
+def pihole_errors():
+    try:
+        yield
+    except pihole_tab.NotADomain as exc:
+        raise HTTPException(422, str(exc)) from None
+    except (httpx.HTTPError, MissingConfig, LoginFailed, LoginBackoff) as exc:
+        raise HTTPException(502, f"Pi-hole did not answer ({describe(exc)})") from None
+
+
+def create_app(source=dict, poller=None, history_path=None, gate=None, dns=None):
     @asynccontextmanager
     async def lifespan(app):
         if poller:
@@ -98,6 +110,7 @@ def create_app(source=dict, poller=None, history_path=None, gate=None):
                     await client.aclose()
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    app.add_middleware(GZipMiddleware, minimum_size=10_000, compresslevel=5)  # a day of lookups is about 2 MB
 
     if gate is not None:
         # Every container on the compose network can reach area52:8000 directly, around Caddy's allowlist.
@@ -172,6 +185,22 @@ def create_app(source=dict, poller=None, history_path=None, gate=None):
             raise HTTPException(503, "no history")
         return await asyncio.to_thread(graphs.read_graph, history_path, cid, rng)
 
+    if dns is not None:
+        @app.get("/api/pihole")
+        async def pihole_view(since: int = Query(0, ge=0, le=10**11)):
+            with pihole_errors():
+                return Response(await dns.view(since), media_type="application/json")
+
+        @app.get("/api/pihole/history")
+        async def pihole_history(rng: Literal["7d", "30d"] = Query(alias="range")):
+            with pihole_errors():
+                return await dns.history(rng)
+
+        @app.get("/api/pihole/domain")
+        async def pihole_domain(name: str = Query(max_length=254)):
+            with pihole_errors():
+                return await dns.domain(name)
+
     app.mount("/", StaticFiles(directory=FRONTEND, html=True), name="frontend")
     return app
 
@@ -189,6 +218,7 @@ def build_live_app():
     from .adapters import ADAPTERS
     poller = Poller(ADAPTERS, make_shared_client(), os.environ)
     return create_app(source=poller.snapshot, poller=poller, history_path=history.DB,
+                      dns=pihole_tab.PiholeTab(poller.client, os.environ),
                       gate=os.environ.get("AREA52_GATE", ""))
 
 

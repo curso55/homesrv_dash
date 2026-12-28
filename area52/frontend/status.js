@@ -1,6 +1,6 @@
 // Pure display logic. No DOM here, so node --test can cover it.
-export const TAB_NAMES = ["dashboard", "network", "homelab", "media", "jeeves"];
-export const TAB_TITLES = { dashboard: "Overview", network: "Network", homelab: "Server", media: "Media", jeeves: "Jeeves" };
+export const TAB_NAMES = ["dashboard", "network", "homelab", "media", "pihole", "jeeves"];
+export const TAB_TITLES = { dashboard: "Overview", network: "Network", homelab: "Server", media: "Media", pihole: "Pi-hole", jeeves: "Jeeves" };
 
 const KIOSK_PERIOD_MS = 30000;
 const KIOSK_PAUSE_MS = 120000;
@@ -10,7 +10,7 @@ export function isKiosk(search) {
 }
 
 export function kioskNext(tab) {
-  const tabs = TAB_NAMES.filter((t) => t !== "jeeves"); // the wall display rotates through the network's own tabs
+  const tabs = TAB_NAMES.filter((t) => t !== "jeeves" && t !== "pihole"); // no pages to use or with who visits what on a wall display
   return tabs[(tabs.indexOf(tab) + 1) % tabs.length];
 }
 
@@ -216,7 +216,7 @@ export function eventTone(to) {
 
 export function keyToTab(key, mods = {}) {
   if (mods.ctrlKey || mods.metaKey || mods.altKey || mods.editable || key.length !== 1) return null;
-  const i = "12345".indexOf(key);
+  const i = "123456".indexOf(key);
   return i >= 0 ? TAB_NAMES[i] : null;
 }
 

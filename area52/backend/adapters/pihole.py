@@ -22,12 +22,16 @@ async def _login(client, env):
     global _sid
     _gate.check()
     r = await client.post(f"{BASE}/auth", json={"password": need(env, "PIHOLE_PASSWORD")})
-    session = r.json().get("session", {}) if r.status_code == 200 else {}
-    if not session.get("valid"):
+    try:
+        session = r.json()["session"] if r.status_code == 200 else {}
+        sid = session["sid"] if session.get("valid") else None
+    except (ValueError, KeyError, TypeError, AttributeError):  # not the answer Pi-hole documents
+        sid = None
+    if not (isinstance(sid, str) and sid and sid.isascii() and sid.isprintable()):  # must fit in a header
         _gate.failed()
         raise LoginFailed()
     _gate.ok()
-    _sid = session["sid"]
+    _sid = sid
 
 
 async def get(client, env, path):

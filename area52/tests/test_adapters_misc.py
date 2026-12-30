@@ -1,7 +1,7 @@
 import pytest
 
 from backend.adapters import books, pihole, uptime_kuma
-from backend.adapters._http import LoginBackoff, LoginGate
+from backend.adapters._http import LoginBackoff, LoginFailed, LoginGate
 from tests.helpers import by_id, mock_client, run, stat
 
 ENV = {"LAZYLIBRARIAN_KEY": "k", "MYLAR3_KEY": "k", "UPTIME_KUMA_KEY": "k", "PIHOLE_PASSWORD": "p"}
@@ -90,6 +90,23 @@ def test_pihole_bad_password_backs_off(monkeypatch):
     with pytest.raises(LoginBackoff):
         run(pihole.fetch(client, ENV))
     assert calls.count(("POST", "/api/auth")) == 1
+
+
+@pytest.mark.parametrize("answer", ["<html>starting</html>", [], "null", {}, {"session": None}, {"session": "x"},
+                                    {"session": {"valid": True}}, {"session": {"valid": True, "sid": None}},
+                                    {"session": {"valid": True, "sid": 123}}, {"session": {"valid": True, "sid": "é"}},
+                                    {"session": {"valid": True, "sid": "a\n"}}])
+def test_pihole_malformed_login_answer_backs_off(monkeypatch, answer):
+    calls = []
+    monkeypatch.setattr(pihole, "BASE", "http://test/api")
+    monkeypatch.setattr(pihole, "_gate", LoginGate(cooldown=900))
+    monkeypatch.setattr(pihole, "_sid", None)
+    client = mock_client(pihole_routes() | {("POST", "/api/auth"): (200, answer)}, calls)
+    with pytest.raises(LoginFailed):
+        run(pihole.fetch(client, ENV))
+    with pytest.raises(LoginBackoff):
+        run(pihole.fetch(client, ENV))
+    assert calls == [("POST", "/api/auth")]
 
 
 def test_pihole_data_401_after_fresh_login_backs_off(monkeypatch):
